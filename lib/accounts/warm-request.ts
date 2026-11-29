@@ -88,6 +88,15 @@ function getWarmMaxModelAttempts(): number {
 /** Hard ceiling on a warm request so a hung upstream cannot wedge the batch. */
 const WARM_TIMEOUT_MS = 15_000;
 
+/**
+ * `"type"` values that mark a Responses-API SSE stream as terminal, plus the
+ * chunked-transfer end marker. Once the server emits one of these it has
+ * finished generating the response, so its usage has been finalized: reading
+ * past this point buys nothing for a warm ping.
+ */
+const TERMINAL_SSE_PATTERN =
+  /"type"\s*:\s*"response\.(?:completed|failed|incomplete|error|done)"|\[DONE\]/;
+
 export interface WarmRequestParams {
 	accountId: string;
 	accessToken: string;
@@ -142,6 +151,71 @@ export async function buildWarmRequestBody(model = WARM_MODEL): Promise<RequestB
 		}),
 		text: { verbosity: "low" },
 	};
+}
+
+/**
+ * Drain the warm-ping SSE stream until it reaches a terminal state, so the
+ * upstream finalizes (bills) the request and the account's rolling usage
+ * window actually starts ticking.
+ *
+ * The previous implementation called `response.body.cancel()` as soon as the
+ * 2xx headers arrived. Aborting a Responses-API stream before generation
+ * completes bills zero tokens, so an account whose window had never started
+ * kept reporting `notStarted: true` from `GET /wham/usage` — the tool reported
+ * `warmed` but no window ever opened. Draining to a terminal event (or natural
+ * stream close) is cheap for a one-line ping and guarantees the usage is
+ * registered.
+ *
+ * The same AbortController that bounds the initial POST also bounds this read
+ * (`signal`): if the warm timeout fires mid-stream, the read rejects, which is
+ * caught and treated as opened — matching the existing "2xx = opened"
+ * contract, since the request was already accepted and in flight.
+ *
+ * Defensive: a body without `getReader` (test doubles, non-standard runtimes)
+ * keeps the historical cancel-only behavior.
+ */
+async function drainWarmStream(
+	response: Response,
+	signal: AbortSignal,
+): Promise<void> {
+	const body = response.body;
+	if (!body) return;
+	if (typeof body.getReader !== "function") {
+		const cancellable = body as unknown as { cancel?: (reason?: unknown) => Promise<unknown> };
+		try {
+			await cancellable.cancel?.();
+		} catch {
+			// Ignore cancellation failures.
+		}
+		return;
+	}
+	const reader = body.getReader();
+	const decoder = new TextDecoder();
+	let buffer = "";
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (value) buffer += decoder.decode(value, { stream: true });
+			if (TERMINAL_SSE_PATTERN.test(buffer) || signal.aborted) break;
+		}
+	} catch {
+		// Timeout-abort or transport failure mid-drain: the upstream already
+		// accepted the request and generation was in flight, so the window is
+		// at least starting. Keep the "2xx = opened" contract.
+	} finally {
+		try {
+			reader.releaseLock();
+		} catch {
+			// The lock is already released if the stream errored or closed.
+		}
+	}
+	// Release any unread remainder so the socket is returned promptly.
+	try {
+		await body.cancel();
+	} catch {
+		// Ignore cancellation failures.
+	}
 }
 
 /**
@@ -206,12 +280,12 @@ async function attemptWarm(
 		});
 
 		if (response.ok) {
-			// Drain/cancel the SSE stream — we only needed to start the window.
-			try {
-				await response.body?.cancel();
-			} catch {
-				// Ignore cancellation failures.
-			}
+			// Drain the SSE stream to its terminal event so the upstream bills
+			// the request and the rolling window actually starts. Cancelling
+			// the body on the first byte bills zero tokens and leaves a
+			// never-opened window still `notStarted` on GET /wham/usage.
+			// Bounded by the same timeout as the POST (see drainWarmStream).
+			await drainWarmStream(response, controller.signal);
 			return { kind: "opened" };
 		}
 

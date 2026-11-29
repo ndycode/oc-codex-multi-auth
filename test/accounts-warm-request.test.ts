@@ -183,7 +183,7 @@ describe("warmAccountWindow (#182)", () => {
 		await expect(warmAccountWindow({ ...PARAMS, fetchImpl })).rejects.toThrow(/HTTP 500/);
 	});
 
-	it("cancels the SSE stream body on success", async () => {
+	it("falls back to body.cancel() when the body is not a readable stream", async () => {
 		const cancel = vi.fn(async () => undefined);
 		const fetchImpl = vi.fn(
 			async () =>
@@ -191,6 +191,65 @@ describe("warmAccountWindow (#182)", () => {
 		);
 		await warmAccountWindow({ ...PARAMS, fetchImpl });
 		expect(cancel).toHaveBeenCalledTimes(1);
+	});
+
+	// Regression: cancelling the SSE body on the first byte bills zero tokens,
+	// so a never-used account's window stayed `notStarted` forever while the
+	// tool reported "warmed". The stream must be read to its terminal event.
+	function terminalSseResponse(chunks: string[]): {
+		response: Response;
+		pulls: () => number;
+	} {
+		let pulls = 0;
+		const encoder = new TextEncoder();
+		const remaining = [...chunks];
+		const stream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				pulls += 1;
+				const next = remaining.shift();
+				if (next !== undefined) controller.enqueue(encoder.encode(next));
+				else controller.close();
+			},
+		});
+		return {
+			response: { ok: true, status: 200, body: stream } as unknown as Response,
+			pulls: () => pulls,
+		};
+	}
+
+	it("drains the SSE stream to a terminal event instead of cancelling on the first byte", async () => {
+		const { response, pulls } = terminalSseResponse([
+			`data: ${JSON.stringify({ type: "response.created", response: { status: "in_progress" } })}\n\n`,
+			`data: ${JSON.stringify({ type: "response.completed", response: { status: "completed" } })}\n\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+		// One pull = the old never-read-body behavior; the terminal event must
+		// have been actually read before calling this opened.
+		expect(pulls()).toBeGreaterThanOrEqual(2);
+	});
+
+	it("treats a stream that closes without a terminal event as opened", async () => {
+		const { response } = terminalSseResponse([
+			`data: ${JSON.stringify({ type: "response.created", response: { status: "in_progress" } })}\n\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+	});
+
+	it("keeps a mid-drain transport failure as opened (request already accepted)", async () => {
+		const stream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				controller.error(new Error("ECONNRESET"));
+			},
+		});
+		const fetchImpl = vi.fn(
+			async () => ({ ok: true, status: 200, body: stream }) as unknown as Response,
+		);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
 	});
 
 	it("propagates a network error from fetch", async () => {
