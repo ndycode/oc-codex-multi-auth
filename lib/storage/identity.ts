@@ -306,46 +306,38 @@ function deduplicateLegacyRefreshTokenDuplicates<T extends AccountLike>(accounts
   const indicesToRemove = new Set<number>();
 
   // A legacy pair can match only when the two records share a normalized
-  // email or refresh token. Indexing those sparse collisions keeps ordinary
-  // pools linear instead of comparing every account with every later account.
-  // Collision edges are still visited in the original ascending i/j order, so
-  // the order-dependent merge semantics below are unchanged.
-  const potentialMatches = new Array<Set<number>>(working.length);
-  const addCollisionGroup = (indices: number[]): void => {
-    for (let left = 0; left < indices.length; left += 1) {
-      for (let right = left + 1; right < indices.length; right += 1) {
-        const i = indices[left];
-        const j = indices[right];
-        if (i === undefined || j === undefined) continue;
-        (potentialMatches[i] ??= new Set<number>()).add(j);
-      }
-    }
-  };
-  const indexCollisionKeys = (selectKey: (account: T) => string | undefined): void => {
-    const indicesByKey = new Map<string, number[]>();
-    for (let index = 0; index < working.length; index += 1) {
-      const account = working[index];
+  // email or refresh token. When no such collision exists the pairwise scan
+  // below cannot merge anything, so ordinary pools return after this linear
+  // indexing pass. Once a collision exists, keep the original exhaustive scan:
+  // a merge can backfill an email onto the surviving record, which may create
+  // a later match that was not present in the initial index.
+  let hasPotentialMatches = false;
+  const noteCollisionKeys = (selectKey: (account: T) => string | undefined): void => {
+    const countByKey = new Map<string, number>();
+    for (const account of working) {
       if (!account) continue;
       const key = selectKey(account);
       if (!key) continue;
-      const indices = indicesByKey.get(key);
-      if (indices) indices.push(index);
-      else indicesByKey.set(key, [index]);
-    }
-    for (const indices of indicesByKey.values()) {
-      if (indices.length > 1) addCollisionGroup(indices);
+      const count = (countByKey.get(key) ?? 0) + 1;
+      if (count > 1) {
+        hasPotentialMatches = true;
+        return;
+      }
+      countByKey.set(key, count);
     }
   };
-  indexCollisionKeys((account) => normalizeWorkspaceIdentityPart(account.refreshToken));
-  indexCollisionKeys((account) => normalizeWorkspaceIdentityPart(account.email)?.toLowerCase());
+  noteCollisionKeys((account) => normalizeWorkspaceIdentityPart(account.refreshToken));
+  if (!hasPotentialMatches) {
+    noteCollisionKeys((account) => normalizeWorkspaceIdentityPart(account.email)?.toLowerCase());
+  }
 
   for (let i = 0; i < working.length; i += 1) {
     if (indicesToRemove.has(i)) continue;
     const account = working[i];
     if (!account) continue;
 
-    for (const j of [...(potentialMatches[i] ?? [])].sort((a, b) => a - b)) {
-      if (j <= i || indicesToRemove.has(j)) continue;
+    for (let j = i + 1; hasPotentialMatches && j < working.length; j += 1) {
+      if (indicesToRemove.has(j)) continue;
       const candidate = working[j];
       if (!candidate || !isLegacyRefreshTokenDuplicate(account, candidate)) continue;
 
