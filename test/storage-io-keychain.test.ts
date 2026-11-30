@@ -26,7 +26,10 @@ import {
 	setStoragePathDirect,
 	type AccountStorageV3,
 } from "../lib/storage.js";
-import { migrateOnDiskJsonToKeychainBackup } from "../lib/storage/load-save.js";
+import {
+	listKeychainMigrationMarkers,
+	migrateOnDiskJsonToKeychainBackup,
+} from "../lib/storage/load-save.js";
 import {
 	_setBackendForTests,
 	_resetBackendForTests,
@@ -273,6 +276,21 @@ describe("storage I/O: keychain migration lifecycle", () => {
 
 		const loaded = await loadAccounts();
 		expect(loaded?.accounts[0]?.accountId).toBe("acct-newest");
+	});
+
+	it("orders distinct markers by their sequence when filesystem mtimes tie", async () => {
+		delete process.env.CODEX_KEYCHAIN;
+		const stamp = "2026-01-01T00-00-00-000Z";
+		const older = `${storagePath}.migrated-to-keychain.${stamp}-0000000000001-01-aaaaaa`;
+		const newer = `${storagePath}.migrated-to-keychain.${stamp}-0000000000002-01-bbbbbb`;
+		await fs.writeFile(older, JSON.stringify(makeStorage("acct-stale")), "utf-8");
+		await fs.writeFile(newer, JSON.stringify(makeStorage("acct-current")), "utf-8");
+		const tied = new Date("2026-01-01T00:00:00.000Z");
+		await fs.utimes(older, tied, tied);
+		await fs.utimes(newer, tied, tied);
+
+		expect((await listKeychainMigrationMarkers(storagePath))[0]).toBe(newer);
+		expect((await loadAccounts())?.accounts[0]?.accountId).toBe("acct-current");
 	});
 
 	it("keeps the newest marker in sync with every subsequent keychain save", async () => {

@@ -171,7 +171,7 @@ describe("VERIFY: 6b marker collision", () => {
 		expect(markers.length).toBe(1);
 		// Atomic refresh appends a 25-character temp suffix. Keep even the
 		// longer flagged-account marker family below encrypted-filename limits.
-		expect(markers[0]!.length + 8 + 25).toBeLessThanOrEqual(143);
+		expect(markers[0]!.length + 28 + 25).toBeLessThanOrEqual(143);
 		const surviving = JSON.parse(
 			await fs.readFile(join(d, markers[0]!), "utf-8"),
 		) as { accounts: Array<{ refreshToken: string }> };
