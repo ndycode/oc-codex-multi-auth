@@ -354,6 +354,12 @@ function findServedProgram(text: string, eof: boolean): { served: CyberAccessPro
 	if (!trimmed.startsWith("{") || trimmed.startsWith("{") && trimmed.includes("\ndata:")) {
 		return { served: undefined, terminalError: undefined };
 	}
+	// A plain JSON response is one object, not a stream of independent frames.
+	// Until its closing brace arrives, parsing the growing buffer after every
+	// chunk both fails and repeats quadratic work for large responses.
+	if (!eof && !trimmed.endsWith("}")) {
+		return { served: undefined, terminalError: undefined };
+	}
 	const json = parseJson(trimmed);
 	return { served: extractAccessProgram(json), terminalError: undefined };
 }

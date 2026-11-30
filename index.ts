@@ -3252,6 +3252,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 						let daybreakAccessRefusal: { served: string } | null = null;
 						let daybreakAccessDenied: { status: number; body: unknown } | null = null;
 						let lastRetryableTerminalError: {
+							accountIndex: number;
 							message: string;
 							type?: string;
 							code?: string | number;
@@ -4038,7 +4039,9 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 			if (cyberAccessFailure === "account") {
 				daybreakAccessDenied = { status: response.status, body: errorBody };
 				daybreakAccessRefusal = null;
-				lastRetryableTerminalError = null;
+				if (lastRetryableTerminalError?.accountIndex === account.index) {
+					lastRetryableTerminalError = null;
+				}
 				unsupportedAccountKeys.add(getAccountDiagnosticsKey(account));
 				if (poolModel) modelEntitlements.markUnsupported(getCreditsAccountKey(account), poolModel);
 				accountManager.refundToken(account, modelFamily, model);
@@ -4504,7 +4507,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 								`Daybreak terminal server error for account ${account.index + 1}: ${peeked.terminalError.message}. Rotating.`,
 							);
 							const terminalError = peeked.terminalError;
-							lastRetryableTerminalError = terminalError;
+							lastRetryableTerminalError = { ...terminalError, accountIndex: account.index };
 							daybreakAccessRefusal = null;
 							daybreakAccessDenied = null;
 							if (!consumeRetryBudget("server", "Daybreak terminal server error")) {
@@ -4568,7 +4571,9 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 						if (peeked.served !== undefined && peeked.served !== requestedCyberAccessProgram) {
 							const served = peeked.served ?? "standard";
 							daybreakAccessRefusal = { served };
-							lastRetryableTerminalError = null;
+							if (lastRetryableTerminalError?.accountIndex === account.index) {
+								lastRetryableTerminalError = null;
+							}
 							daybreakAccessDenied = null;
 							await response.body?.cancel().catch(() => undefined);
 							unsupportedAccountKeys.add(getAccountDiagnosticsKey(account));
@@ -4720,7 +4725,16 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 							);
 						}
 
-						if (daybreakAccessDenied) {
+						const traversalEndExplainability = accountManager.getSelectionExplainability(modelFamily, model);
+						const enabledInScopeAccounts = accountManager.getAccountsSnapshot().filter((candidate) => {
+							if (strictAccountPool && !isPoolMember(candidate.index)) return false;
+							const entry = traversalEndExplainability.find((item) => item.index === candidate.index);
+							return entry?.enabled !== false;
+						});
+						const allEnabledInScopeUnsupported = enabledInScopeAccounts.length > 0 &&
+							enabledInScopeAccounts.every((candidate) => isKnownUnsupported(candidate));
+
+						if (daybreakAccessDenied && allEnabledInScopeUnsupported) {
 							const denial = daybreakAccessDenied;
 							runtimeMetrics.failedRequests++;
 							runtimeMetrics.lastError = `Daybreak ${requestedCyberAccessProgram} is not enabled on any eligible account`;
