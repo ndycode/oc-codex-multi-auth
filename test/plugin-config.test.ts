@@ -736,6 +736,20 @@ describe('Plugin Configuration', () => {
 			});
 		});
 
+		it('preserves distinct unknown selectors that differ only by effort suffix', () => {
+			const result = getUnsupportedCodexFallbackChain({
+				unsupportedCodexFallbackChain: {
+					'openai/gpt-5-unreleased': ['gpt-6-sol'],
+					'openai/gpt-5-unreleased-high': ['gpt-6-luna'],
+				},
+			});
+
+			expect(result).toEqual({
+				'gpt-5-unreleased': ['gpt-6-sol'],
+				'gpt-5-unreleased-high': ['gpt-6-luna'],
+			});
+		});
+
 		it('returns empty object for missing/invalid chain', () => {
 			expect(getUnsupportedCodexFallbackChain({})).toEqual({});
 			expect(

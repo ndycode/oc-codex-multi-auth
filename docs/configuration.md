@@ -279,7 +279,7 @@ CLI, run it from inside a real project to reach that project's pool, or pass
 | `unsupportedCodexPolicy` | `CODEX_AUTH_UNSUPPORTED_MODEL_POLICY` | `strict` \| `fallback` | `strict` | — | `strict` returns entitlement errors; `fallback` retries down the chain below after account/workspace attempts are exhausted |
 | `fallbackOnUnsupportedCodexModel` | `CODEX_AUTH_FALLBACK_UNSUPPORTED_MODEL` | boolean | `false` | — | legacy spelling of the policy (`true` → `fallback`); prefer `unsupportedCodexPolicy` |
 | `fallbackToGpt52OnUnsupportedGpt53` | `CODEX_AUTH_FALLBACK_GPT53_TO_GPT52` | boolean | `true` | — | keeps the legacy `gpt-5.3-codex → gpt-5.2-codex` edge inside fallback mode; `false` skips only that edge |
-| `unsupportedCodexFallbackChain` | (file only) | object: model → model array | `{}` | values non-empty strings | per-model fallback-chain override; keys and targets normalize to canonical model ids |
+| `unsupportedCodexFallbackChain` | (file only) | object: model → model array | `{}` | values non-empty strings | per-model fallback-chain override; known aliases normalize to canonical ids, while unknown backend slugs keep effort-looking suffixes distinct |
 
 `unsupportedCodexPolicy` precedence: `CODEX_AUTH_UNSUPPORTED_MODEL_POLICY` >
 config `unsupportedCodexPolicy` > `CODEX_AUTH_FALLBACK_UNSUPPORTED_MODEL` >
@@ -500,7 +500,9 @@ diagnostics expose `general`, `preferred`, `general-fallback`, `strict`, or
 returned as-is, **except** the always-on auto-fallbacks for default selector
 ids (below). Set `"fallback"` to retry down the chain after account/workspace
 attempts are exhausted; `unsupportedCodexFallbackChain` overrides the chain
-per model.
+per model. Known aliases and effort variants share one canonical chain row;
+unknown backend slugs keep their full selector, so custom rows for an unknown
+`model` and `model-high` remain distinct.
 
 Default chains (each row is the tail of the general order
 `gpt-6.2-astra > gpt-6.2-sol > gpt-6.1-sol > gpt-6-sol > gpt-5.6-sol > gpt-5.6-terra > gpt-5.5 >

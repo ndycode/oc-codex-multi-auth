@@ -6148,6 +6148,39 @@ describe("OpenAIOAuthPlugin fetch handler", () => {
 			expect(globalThis.fetch).toHaveBeenCalledTimes(optOut ? 0 : 1);
 			if (!optOut) expect(JSON.parse(String(vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.body)).model).toBe("gpt-5.6-terra");
 		});
+
+		it("uses the exact custom fallback row for an unknown selector with an effort-like suffix", async () => {
+			await makeManager([accountRecord()]);
+			const fetchHelpers = await import("../lib/request/fetch-helpers.js");
+			const realHelpers = await vi.importActual<typeof fetchHelpers>("../lib/request/fetch-helpers.js");
+			vi.mocked(fetchHelpers.getUnsupportedCodexModelInfo).mockImplementation(realHelpers.getUnsupportedCodexModelInfo);
+			vi.mocked(fetchHelpers.resolveUnsupportedCodexFallbackModel).mockImplementation(realHelpers.resolveUnsupportedCodexFallbackModel);
+			const config = await import("../lib/config.js");
+			vi.mocked(config.getUnsupportedCodexPolicy).mockReturnValue("fallback");
+			vi.mocked(config.getFallbackOnUnsupportedCodexModel).mockReturnValue(true);
+			vi.spyOn(config, "getUnsupportedCodexFallbackChain").mockReturnValue({
+				"gpt-5-unreleased": ["gpt-6-sol"],
+				"gpt-5-unreleased-high": ["gpt-6-luna"],
+			});
+			vi.mocked(globalThis.fetch).mockImplementationOnce(async () => new Response(
+				JSON.stringify({
+					error: {
+						code: "model_not_supported_with_chatgpt_account",
+						message: "The 'gpt-5-unreleased-high' model is not supported when using Codex with a ChatGPT account",
+					},
+				}),
+				{ status: 400, headers: { "content-type": "application/json" } },
+			));
+
+			const { sdk } = await setupPlugin();
+			const response = await send(sdk, "gpt-5-unreleased-high");
+
+			expect(response.status).toBe(200);
+			const models = vi.mocked(globalThis.fetch).mock.calls.map(
+				([, init]) => JSON.parse(String(init?.body)).model as string,
+			);
+			expect(models).toEqual(["gpt-5-unreleased-high", "gpt-6-luna"]);
+		});
 	});
 
 	it("degrades to the next chain model when every account is blocked for the requested one", async () => {

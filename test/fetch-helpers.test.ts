@@ -2735,6 +2735,27 @@ describe("fallback chain walker", () => {
 		expect(allBlocked).toBeUndefined();
 	});
 
+	it("keeps custom rows for unknown selectors distinct by effort-like suffix", () => {
+		const customChain = {
+			"gpt-5-unreleased": ["gpt-6-sol"],
+			"gpt-5-unreleased-high": ["gpt-6-luna"],
+		};
+
+		expect(pickFallbackChainTarget({
+			currentModel: "gpt-5-unreleased",
+			customChain,
+		})).toBe("gpt-6-sol");
+		expect(pickFallbackChainTarget({
+			currentModel: "gpt-5-unreleased-high",
+			customChain,
+		})).toBe("gpt-6-luna");
+		expect(pickFallbackChainTarget({
+			currentModel: "gpt-5-unreleased-high",
+			attemptedModels: ["gpt-5-unreleased-high", "gpt-6-luna"],
+			customChain,
+		})).toBeUndefined();
+	});
+
 	it("cyclic custom chain terminates and never repeats a model", () => {
 		const chain = { a: ["b"], b: ["a"] };
 		const visited: string[] = [];
