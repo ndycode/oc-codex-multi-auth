@@ -48,7 +48,22 @@ interface RateLimitState {
 }
 
 const rateLimitStateByAccountQuota = new Map<string, RateLimitState>();
+const rateLimitStateKeyCache = new Map<string, Map<number, string>>();
 let lastRateLimitPruneAt: number | undefined;
+
+function rateLimitStateKey(accountIndex: number, quotaKey: string): string {
+	let byIndex = rateLimitStateKeyCache.get(quotaKey);
+	if (!byIndex) {
+		byIndex = new Map();
+		rateLimitStateKeyCache.set(quotaKey, byIndex);
+	}
+	let key = byIndex.get(accountIndex);
+	if (!key) {
+		key = `${accountIndex}:${quotaKey}`;
+		byIndex.set(accountIndex, key);
+	}
+	return key;
+}
 
 function normalizeDelayMs(value: number | null | undefined, fallback: number): number {
 	const candidate = typeof value === "number" && Number.isFinite(value) ? value : fallback;
@@ -75,6 +90,10 @@ function pruneStaleRateLimitState(now: number): void {
 		return;
 	}
 	lastRateLimitPruneAt = now;
+	// Cached keys are lookup accelerators, not state. Drop them with the
+	// periodic sweep so success-only traffic and removed/stale pairs cannot
+	// accumulate forever after their backoff entries expire.
+	rateLimitStateKeyCache.clear();
 	for (const [key, state] of rateLimitStateByAccountQuota) {
 		const age = now - state.lastAt;
 		// age < 0 means the clock moved backwards past the stamp — the entry
@@ -106,7 +125,7 @@ export function getRateLimitBackoff(
 ): RateLimitBackoffResult {
 	const now = Date.now();
 	pruneStaleRateLimitState(now);
-	const stateKey = `${accountIndex}:${quotaKey}`;
+	const stateKey = rateLimitStateKey(accountIndex, quotaKey);
 	const previous = rateLimitStateByAccountQuota.get(stateKey);
 	const elapsedSinceLast = previous ? now - previous.lastAt : Number.POSITIVE_INFINITY;
 
@@ -187,6 +206,7 @@ export function remapRateLimitBackoffAfterRemoval(removedIndex: number): void {
 
 export function clearRateLimitBackoffState(): void {
 	rateLimitStateByAccountQuota.clear();
+	rateLimitStateKeyCache.clear();
 	lastRateLimitPruneAt = undefined;
 }
 
@@ -238,13 +258,9 @@ export function getRateLimitBackoffWithReason(
 		reason,
 		random,
 	);
-	return {
-		...result,
-		// Re-apply the server-mandated floor after reason jitter: Retry-After
-		// is a minimum, and a low jitter roll must not schedule a retry before
-		// it elapses. When no server delay was supplied the floor is zero and
-		// jitter decorrelates freely.
-		delayMs: Math.max(adjustedDelay, normalizeDelayMs(serverRetryAfterMs, 0)),
-		reason,
-	};
+	// `result` is freshly created by the inner call, so mutating it avoids one
+	// more object allocation on every 429 decision.
+	result.delayMs = Math.max(adjustedDelay, normalizeDelayMs(serverRetryAfterMs, 0));
+	result.reason = reason;
+	return result;
 }
