@@ -75,6 +75,14 @@ afterEach(() => {
 });
 
 describe("TUI status slot lifecycle", () => {
+	it("starts and registers the status slot when the host has no command registry", async () => {
+		const h = harness();
+		delete (h.api as { command?: unknown }).command;
+		await tuiModule.tui(h.api, undefined, {} as TuiPluginMeta);
+		expect(h.plugin()).toBeDefined();
+		expect(h.disposers.every((dispose) => typeof dispose === "function")).toBe(true);
+	});
+
 	it.each([
 		["same account and scope", false, false, 1],
 		["different accounts", true, false, 2],
