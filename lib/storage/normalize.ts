@@ -16,10 +16,9 @@ import { AccountStorageV2DetectionSchema } from "../schemas.js";
 import { StorageError } from "./errors.js";
 import {
   clampIndex,
-  buildAccountIdentityIndex,
+  createAccountIdentityResolver,
   deduplicateAccountsForStorage,
   extractActiveKeys,
-  findAccountIndexInIdentityIndex,
   isRecord,
 } from "./identity.js";
 import {
@@ -299,7 +298,7 @@ export function normalizeAccountStorage(
     return accountUserId ? { ...healed, accountUserId } : healed;
   });
   const deduplicatedAccounts = deduplicateAccountsForStorage(accountsWithMemberIdentity);
-  const deduplicatedIdentityIndex = buildAccountIdentityIndex(deduplicatedAccounts);
+  const resolveDeduplicatedIdentityIndex = createAccountIdentityResolver(deduplicatedAccounts);
 
   // Most files either omit per-family overrides or point several families at
   // the same raw row. Cache both key extraction and identity resolution by raw
@@ -321,7 +320,7 @@ export function normalizeAccountStorage(
     let mappedIndex = clampIndex(rawIndex, deduplicatedAccounts.length);
     const keys = keysForRawIndex(rawIndex);
     if (keys.length > 0 && deduplicatedAccounts.length > 0) {
-      const idx = findAccountIndexInIdentityIndex(deduplicatedIdentityIndex, keys);
+      const idx = resolveDeduplicatedIdentityIndex(keys);
       if (idx >= 0) mappedIndex = idx;
     }
     mappedIndexByRawIndex.set(rawIndex, mappedIndex);

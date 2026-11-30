@@ -107,7 +107,20 @@ export function toAccountIdentityKeys(
 export function toAccountIdentityKey(
   account: Pick<AccountMetadataV3, "organizationId" | "accountId" | "accountUserId" | "refreshToken">,
 ): string | undefined {
-  return toAccountIdentityKeys(account)[0];
+  const accountUserId =
+    typeof account.accountUserId === "string" ? account.accountUserId.trim() : "";
+  if (accountUserId) {
+    const accountId = typeof account.accountId === "string" ? account.accountId.trim() : "";
+    const organizationId =
+      typeof account.organizationId === "string" ? account.organizationId.trim() : "";
+    return `seat:${organizationId}|${accountId}|${accountUserId}`;
+  }
+  const organizationId = typeof account.organizationId === "string" ? account.organizationId.trim() : "";
+  if (organizationId) return `organizationId:${organizationId}`;
+  const accountId = typeof account.accountId === "string" ? account.accountId.trim() : "";
+  if (accountId) return `accountId:${accountId}`;
+  const refreshToken = typeof account.refreshToken === "string" ? account.refreshToken.trim() : "";
+  return refreshToken ? `refreshToken:${refreshToken}` : undefined;
 }
 
 export function extractActiveKeys(accounts: unknown[], activeIndex: number): string[] {
@@ -164,6 +177,81 @@ export function findAccountIndexInIdentityIndex(
     if (index !== undefined) return index;
   }
   return -1;
+}
+
+type AccountIdentityKeyKind = "seat" | "organizationId" | "accountId" | "accountUserId" | "refreshToken";
+
+function identityKeyKind(identityKey: string): AccountIdentityKeyKind | undefined {
+  if (identityKey.startsWith("seat:")) return "seat";
+  if (identityKey.startsWith("organizationId:")) return "organizationId";
+  if (identityKey.startsWith("accountId:")) return "accountId";
+  if (identityKey.startsWith("accountUserId:")) return "accountUserId";
+  if (identityKey.startsWith("refreshToken:")) return "refreshToken";
+  return undefined;
+}
+
+function toAccountIdentityKeyForKind(
+  account: Pick<AccountMetadataV3, "organizationId" | "accountId" | "accountUserId" | "refreshToken">,
+  kind: AccountIdentityKeyKind,
+): string | undefined {
+  const accountUserId = typeof account.accountUserId === "string" ? account.accountUserId.trim() : "";
+  if (kind === "seat") {
+    if (!accountUserId) return undefined;
+    const accountId = typeof account.accountId === "string" ? account.accountId.trim() : "";
+    const organizationId = typeof account.organizationId === "string" ? account.organizationId.trim() : "";
+    return `seat:${organizationId}|${accountId}|${accountUserId}`;
+  }
+  if (kind === "organizationId") {
+    const organizationId = typeof account.organizationId === "string" ? account.organizationId.trim() : "";
+    return organizationId ? `organizationId:${organizationId}` : undefined;
+  }
+  if (kind === "accountId") {
+    const accountId = typeof account.accountId === "string" ? account.accountId.trim() : "";
+    return accountId ? `accountId:${accountId}` : undefined;
+  }
+  if (kind === "accountUserId") {
+    return accountUserId ? `accountUserId:${accountUserId}` : undefined;
+  }
+  const refreshToken = typeof account.refreshToken === "string" ? account.refreshToken.trim() : "";
+  return refreshToken ? `refreshToken:${refreshToken}` : undefined;
+}
+
+/**
+ * Lazily indexed variant of build/findAccountIndexInIdentityIndex.
+ *
+ * Storage remapping normally resolves one seat key for one active row. The
+ * eager index pays for every identity form of every account — including the
+ * very long refresh-token key — even when those fallback keys are never
+ * consulted. Build only the key kind a lookup actually asks for; each kind's
+ * first-index semantics are identical to the eager whole-account index.
+ */
+export function createAccountIdentityResolver(
+  accounts: Pick<AccountMetadataV3, "organizationId" | "accountId" | "accountUserId" | "refreshToken">[],
+): (identityKeys: string[]) => number {
+  const indexesByKind = new Map<AccountIdentityKeyKind, Map<string, number>>();
+  const indexForKind = (kind: AccountIdentityKeyKind): Map<string, number> => {
+    const existing = indexesByKind.get(kind);
+    if (existing) return existing;
+    const indexByKey = new Map<string, number>();
+    for (let index = 0; index < accounts.length; index += 1) {
+      const account = accounts[index];
+      if (!account) continue;
+      const key = toAccountIdentityKeyForKind(account, kind);
+      if (key && !indexByKey.has(key)) indexByKey.set(key, index);
+    }
+    indexesByKind.set(kind, indexByKey);
+    return indexByKey;
+  };
+
+  return (identityKeys: string[]): number => {
+    for (const identityKey of identityKeys) {
+      const kind = identityKeyKind(identityKey);
+      if (!kind) continue;
+      const index = indexForKind(kind).get(identityKey);
+      if (index !== undefined) return index;
+    }
+    return -1;
+  };
 }
 
 function selectNewestAccount<T extends AccountLike>(
