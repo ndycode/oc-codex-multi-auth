@@ -90,6 +90,10 @@ function pruneStaleRateLimitState(now: number): void {
 		return;
 	}
 	lastRateLimitPruneAt = now;
+	// Cached keys are lookup accelerators, not state. Drop them with the
+	// periodic sweep so success-only traffic and removed/stale pairs cannot
+	// accumulate forever after their backoff entries expire.
+	rateLimitStateKeyCache.clear();
 	for (const [key, state] of rateLimitStateByAccountQuota) {
 		const age = now - state.lastAt;
 		// age < 0 means the clock moved backwards past the stamp — the entry
@@ -173,7 +177,7 @@ export function getRateLimitBackoff(
 }
 
 export function resetRateLimitBackoff(accountIndex: number, quotaKey: string): void {
-	rateLimitStateByAccountQuota.delete(rateLimitStateKey(accountIndex, quotaKey));
+	rateLimitStateByAccountQuota.delete(`${accountIndex}:${quotaKey}`);
 }
 
 /**
