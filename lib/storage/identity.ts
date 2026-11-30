@@ -141,6 +141,31 @@ export function findAccountIndexByIdentityKeys(
   return -1;
 }
 
+export function buildAccountIdentityIndex(
+  accounts: Pick<AccountMetadataV3, "organizationId" | "accountId" | "accountUserId" | "refreshToken">[],
+): Map<string, number> {
+  const indexByKey = new Map<string, number>();
+  for (let index = 0; index < accounts.length; index += 1) {
+    const account = accounts[index];
+    if (!account) continue;
+    for (const key of toAccountIdentityKeys(account)) {
+      if (!indexByKey.has(key)) indexByKey.set(key, index);
+    }
+  }
+  return indexByKey;
+}
+
+export function findAccountIndexInIdentityIndex(
+  indexByKey: Map<string, number>,
+  identityKeys: string[],
+): number {
+  for (const identityKey of identityKeys) {
+    const index = indexByKey.get(identityKey);
+    if (index !== undefined) return index;
+  }
+  return -1;
+}
+
 function selectNewestAccount<T extends AccountLike>(
   current: T | undefined,
   candidate: T,
@@ -280,12 +305,38 @@ function deduplicateLegacyRefreshTokenDuplicates<T extends AccountLike>(accounts
   const working = [...accounts];
   const indicesToRemove = new Set<number>();
 
+  // A legacy pair can match only when the two records share a normalized
+  // email or refresh token. When no such collision exists the pairwise scan
+  // below cannot merge anything, so ordinary pools return after this linear
+  // indexing pass. Once a collision exists, keep the original exhaustive scan:
+  // a merge can backfill an email onto the surviving record, which may create
+  // a later match that was not present in the initial index.
+  let hasPotentialMatches = false;
+  const noteCollisionKeys = (selectKey: (account: T) => string | undefined): void => {
+    const countByKey = new Map<string, number>();
+    for (const account of working) {
+      if (!account) continue;
+      const key = selectKey(account);
+      if (!key) continue;
+      const count = (countByKey.get(key) ?? 0) + 1;
+      if (count > 1) {
+        hasPotentialMatches = true;
+        return;
+      }
+      countByKey.set(key, count);
+    }
+  };
+  noteCollisionKeys((account) => normalizeWorkspaceIdentityPart(account.refreshToken));
+  if (!hasPotentialMatches) {
+    noteCollisionKeys((account) => normalizeWorkspaceIdentityPart(account.email)?.toLowerCase());
+  }
+
   for (let i = 0; i < working.length; i += 1) {
     if (indicesToRemove.has(i)) continue;
     const account = working[i];
     if (!account) continue;
 
-    for (let j = i + 1; j < working.length; j += 1) {
+    for (let j = i + 1; hasPotentialMatches && j < working.length; j += 1) {
       if (indicesToRemove.has(j)) continue;
       const candidate = working[j];
       if (!candidate || !isLegacyRefreshTokenDuplicate(account, candidate)) continue;

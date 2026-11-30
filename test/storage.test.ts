@@ -135,6 +135,43 @@ describe("storage", () => {
       ]);
     });
 
+    it("continues legacy dedupe when a later survivor inherits a matching token", () => {
+      const normalized = normalizeAccountStorage({
+        version: 3,
+        activeIndex: 0,
+        accounts: [
+          {
+            accountId: "token-source-a",
+            accountIdSource: "token",
+            email: "user@example.com",
+            refreshToken: "rotated-refresh",
+            addedAt: 1,
+            lastUsed: 20,
+          },
+          {
+            organizationId: "org-workspace",
+            accountId: "workspace-account",
+            accountIdSource: "org",
+            email: "user@example.com",
+            refreshToken: "stale-refresh",
+            addedAt: 2,
+            lastUsed: 1,
+          },
+          {
+            accountId: "token-source-c",
+            accountIdSource: "token",
+            refreshToken: "rotated-refresh",
+            addedAt: 3,
+            lastUsed: 0,
+          },
+        ],
+      });
+
+      expect(normalized?.accounts).toHaveLength(1);
+      expect(normalized?.accounts[0]?.organizationId).toBe("org-workspace");
+      expect(normalized?.accounts[0]?.refreshToken).toBe("rotated-refresh");
+    });
+
     it("preserves the active Business member while normalizing storage", () => {
       const normalized = normalizeAccountStorage({
         version: 3,

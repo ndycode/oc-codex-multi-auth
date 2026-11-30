@@ -16,9 +16,10 @@ import { AccountStorageV2DetectionSchema } from "../schemas.js";
 import { StorageError } from "./errors.js";
 import {
   clampIndex,
+  buildAccountIdentityIndex,
   deduplicateAccountsForStorage,
   extractActiveKeys,
-  findAccountIndexByIdentityKeys,
+  findAccountIndexInIdentityIndex,
   isRecord,
 } from "./identity.js";
 import {
@@ -258,7 +259,6 @@ export function normalizeAccountStorage(
       : 0;
 
   const rawActiveIndex = clampIndex(activeIndexValue, rawAccounts.length);
-  const activeKeys = extractActiveKeys(rawAccounts, rawActiveIndex);
 
   const fromVersion = data.version as AnyAccountStorage["version"];
   const baseStorage: AccountStorageV3 =
@@ -299,17 +299,38 @@ export function normalizeAccountStorage(
     return accountUserId ? { ...healed, accountUserId } : healed;
   });
   const deduplicatedAccounts = deduplicateAccountsForStorage(accountsWithMemberIdentity);
+  const deduplicatedIdentityIndex = buildAccountIdentityIndex(deduplicatedAccounts);
 
-  const activeIndex = (() => {
-    if (deduplicatedAccounts.length === 0) return 0;
-
-    if (activeKeys.length > 0) {
-      const mappedIndex = findAccountIndexByIdentityKeys(deduplicatedAccounts, activeKeys);
-      if (mappedIndex >= 0) return mappedIndex;
+  // Most files either omit per-family overrides or point several families at
+  // the same raw row. Cache both key extraction and identity resolution by raw
+  // index so remapping N families does not rebuild the same identity strings
+  // N times.
+  const activeKeysByRawIndex = new Map<number, string[]>();
+  const mappedIndexByRawIndex = new Map<number, number>();
+  const keysForRawIndex = (rawIndex: number): string[] => {
+    let keys = activeKeysByRawIndex.get(rawIndex);
+    if (!keys) {
+      keys = extractActiveKeys(rawAccounts, rawIndex);
+      activeKeysByRawIndex.set(rawIndex, keys);
     }
+    return keys;
+  };
+  const resolveMappedIndex = (rawIndex: number): number => {
+    const cached = mappedIndexByRawIndex.get(rawIndex);
+    if (cached !== undefined) return cached;
+    let mappedIndex = clampIndex(rawIndex, deduplicatedAccounts.length);
+    const keys = keysForRawIndex(rawIndex);
+    if (keys.length > 0 && deduplicatedAccounts.length > 0) {
+      const idx = findAccountIndexInIdentityIndex(deduplicatedIdentityIndex, keys);
+      if (idx >= 0) mappedIndex = idx;
+    }
+    mappedIndexByRawIndex.set(rawIndex, mappedIndex);
+    return mappedIndex;
+  };
 
-    return clampIndex(rawActiveIndex, deduplicatedAccounts.length);
-  })();
+  const activeIndex = deduplicatedAccounts.length === 0
+    ? 0
+    : resolveMappedIndex(rawActiveIndex);
 
   const activeIndexByFamily: Partial<Record<ModelFamily, number>> = {};
   const rawFamilyIndices = isRecord(baseStorage.activeIndexByFamily)
@@ -324,17 +345,7 @@ export function normalizeAccountStorage(
         : rawActiveIndex;
 
     const clampedRawIndex = clampIndex(rawIndex, rawAccounts.length);
-    const familyKeys = extractActiveKeys(rawAccounts, clampedRawIndex);
-
-    let mappedIndex = clampIndex(rawIndex, deduplicatedAccounts.length);
-    if (familyKeys.length > 0 && deduplicatedAccounts.length > 0) {
-      const idx = findAccountIndexByIdentityKeys(deduplicatedAccounts, familyKeys);
-      if (idx >= 0) {
-        mappedIndex = idx;
-      }
-    }
-
-    activeIndexByFamily[family] = mappedIndex;
+    activeIndexByFamily[family] = resolveMappedIndex(clampedRawIndex);
   }
 
   return {
