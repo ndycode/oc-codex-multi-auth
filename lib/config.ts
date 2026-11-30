@@ -144,6 +144,8 @@ let pluginConfigCache: {
 	readonly stat: PluginConfigFileStat | undefined;
 	readonly content: string | undefined;
 	readonly config: PluginConfig;
+	/** Whether this stat signature survived a confirmation read after the rapid-rewrite window. */
+	readonly statTrusted: boolean;
 } | undefined;
 
 export function resetPluginConfigCache(): void {
@@ -204,17 +206,21 @@ export function loadPluginConfig(): PluginConfig {
 		if (
 			pluginConfigCache !== undefined &&
 			sameConfigFileStat(pluginConfigCache.stat, stat) &&
-			!isWithinRapidRewriteWindow(stat)
+			pluginConfigCache.statTrusted
 		) {
 			return pluginConfigCache.config;
 		}
 		const content = readFileSync(CONFIG_PATH, "utf-8");
+		// A read inside the uncertainty window is only a provisional snapshot:
+		// a later same-signature write can still hide behind it. The first read
+		// after the window confirms the quiescent bytes and earns the fast path.
+		const statTrusted = !isWithinRapidRewriteWindow(stat);
 		if (pluginConfigCache?.content === content) {
-			pluginConfigCache = { stat, content, config: pluginConfigCache.config };
+			pluginConfigCache = { stat, content, config: pluginConfigCache.config, statTrusted };
 			return pluginConfigCache.config;
 		}
 		const config = readPluginConfig(content) ?? pluginConfigCache?.config ?? DEFAULT_CONFIG;
-		pluginConfigCache = { stat, content, config };
+		pluginConfigCache = { stat, content, config, statTrusted };
 		return config;
 	} catch (error) {
 		if (hasErrorCode(error, "ENOENT")) {
@@ -227,6 +233,7 @@ export function loadPluginConfig(): PluginConfig {
 				stat: undefined,
 				content: undefined,
 				config: pluginConfigCache?.config ?? DEFAULT_CONFIG,
+				statTrusted: true,
 			};
 		} else {
 			logWarn(`Failed to read config from ${CONFIG_PATH}: ${error instanceof Error ? error.message : String(error)}`);

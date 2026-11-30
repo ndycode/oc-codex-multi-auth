@@ -14,6 +14,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	rmSync,
+	statSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -81,10 +82,44 @@ describe("loadPluginConfig stat gate", () => {
 		// stat fast path rather than that correctness guard.
 		vi.useFakeTimers();
 		vi.setSystemTime(Date.now() + 3_000);
+		// The first post-window read confirms the quiescent bytes. Only after
+		// that confirmation may identical stat fields use the fast path.
 		expect(loadPluginConfig()).toBe(first);
-		expect(fsCalls.readFileSync).toBe(1);
+		expect(fsCalls.readFileSync).toBe(2);
+		expect(loadPluginConfig()).toBe(first);
+		expect(fsCalls.readFileSync).toBe(2);
 		// ...but the file is still probed every call, so an edit can never hide.
-		expect(fsCalls.statSync).toBeGreaterThanOrEqual(2);
+		expect(fsCalls.statSync).toBeGreaterThanOrEqual(3);
+	});
+
+
+	it("re-reads identical recent stat fields instead of trusting them provisionally", async () => {
+		writeFileSync(configPath, '{"rotationStrategy":"sticky"}');
+		const { loadPluginConfig } = await import("../lib/config.js");
+		expect(loadPluginConfig().rotationStrategy).toBe("sticky");
+		const fixedStat = statSync(configPath);
+		writeFileSync(configPath, '{"rotationStrategy":"hybrid"}');
+		vi.mocked(statSync).mockReturnValueOnce(fixedStat);
+
+		expect(loadPluginConfig().rotationStrategy).toBe("hybrid");
+		expect(fsCalls.readFileSync).toBe(2);
+	});
+
+	it("confirms a hidden same-signature rewrite once after the rapid window", async () => {
+		writeFileSync(configPath, '{"rotationStrategy":"sticky"}');
+		const { loadPluginConfig } = await import("../lib/config.js");
+		expect(loadPluginConfig().rotationStrategy).toBe("sticky");
+		const fixedStat = statSync(configPath);
+		writeFileSync(configPath, '{"rotationStrategy":"hybrid"}');
+		vi.useFakeTimers();
+		vi.setSystemTime(Date.now() + 3_000);
+		vi.mocked(statSync).mockReturnValueOnce(fixedStat).mockReturnValueOnce(fixedStat);
+
+		expect(loadPluginConfig().rotationStrategy).toBe("hybrid");
+		expect(fsCalls.readFileSync).toBe(2);
+		const confirmedReads = fsCalls.readFileSync;
+		expect(loadPluginConfig().rotationStrategy).toBe("hybrid");
+		expect(fsCalls.readFileSync).toBe(confirmedReads);
 	});
 
 	it("re-reads and re-validates when the file changes", async () => {
