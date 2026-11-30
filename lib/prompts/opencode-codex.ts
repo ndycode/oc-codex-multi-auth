@@ -157,6 +157,15 @@ interface CacheSnapshot {
  * snapshot without a real upstream exchange.
  */
 let memoryCache: CacheSnapshot | null = null;
+/**
+ * Recent raw disk read, retained separately from the verified `memoryCache`.
+ * It is never served directly: every offline use still passes the hash-binding
+ * check below. Avoiding two filesystem reads on every request is significant
+ * when upstream is offline and no verified memory entry exists yet.
+ */
+let diskCacheSnapshot: CacheSnapshot | null = null;
+let diskCacheReadAt = 0;
+let diskCacheReadPromise: Promise<CacheSnapshot | null> | null = null;
 let refreshPromise: Promise<void> | null = null;
 /**
  * Timestamp of the last failed upstream exchange. A failure suppresses
@@ -216,23 +225,41 @@ function resolvePromptSources(): string[] {
 	return sources;
 }
 
-async function readDiskCache(): Promise<CacheSnapshot | null> {
-	try {
-		const [content, metaContent] = await Promise.all([
-			readFile(CACHE_FILE, "utf-8"),
-			readFile(CACHE_META_FILE, "utf-8"),
-		]);
-		const meta = JSON.parse(metaContent) as CacheMeta;
-		if (!isUsableCacheTimestamp(meta.lastChecked, Date.now())) {
-			return null;
-		}
-		if (!isUsablePromptContent(content)) {
-			return null;
-		}
-		return { content, meta };
-	} catch {
-		return null;
+const DISK_READ_CACHE_MS = 60_000;
+
+function readDiskCache(): Promise<CacheSnapshot | null> {
+	const now = Date.now();
+	if (diskCacheReadAt !== 0 && now - diskCacheReadAt < DISK_READ_CACHE_MS) {
+		return Promise.resolve(diskCacheSnapshot);
 	}
+	if (diskCacheReadPromise) return diskCacheReadPromise;
+
+	diskCacheReadAt = now;
+	diskCacheReadPromise = (async () => {
+		try {
+			const [content, metaContent] = await Promise.all([
+				readFile(CACHE_FILE, "utf-8"),
+				readFile(CACHE_META_FILE, "utf-8"),
+			]);
+			const meta = JSON.parse(metaContent) as CacheMeta;
+			if (!isUsableCacheTimestamp(meta.lastChecked, Date.now())) {
+				diskCacheSnapshot = null;
+				return null;
+			}
+			if (!isUsablePromptContent(content)) {
+				diskCacheSnapshot = null;
+				return null;
+			}
+			diskCacheSnapshot = { content, meta };
+			return diskCacheSnapshot;
+		} catch {
+			diskCacheSnapshot = null;
+			return null;
+		}
+	})().finally(() => {
+		diskCacheReadPromise = null;
+	});
+	return diskCacheReadPromise;
 }
 
 async function saveDiskCache(

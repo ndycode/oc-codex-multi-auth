@@ -392,6 +392,10 @@ describe("opencode-codex", () => {
       const second = await getOpenCodeCodexPrompt();
       expect(second).toContain("Cached fallback content");
       expect(mockFetch.mock.calls.length).toBe(callsAfterFirst);
+      // The memoized disk read deliberately does not consume the re-seeded
+      // one-shot responses above; clear them so they cannot leak into the next
+      // test through vitest's implementation-preserving clearAllMocks.
+      vi.mocked(readFile).mockReset();
     });
 
     it("throws when no cache and fetch fails", async () => {
