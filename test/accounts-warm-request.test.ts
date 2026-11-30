@@ -293,7 +293,22 @@ describe("warmAccountWindow (#182)", () => {
 		const { response, pulls } = terminalSseResponse([
 			`data: ${JSON.stringify({ type: "response.created", response: { status: "in_progress" } })}\n\n`,
 			`data: ${completed}\r`,
-			"\n\r\n",
+			"\n",
+			"\r\n",
+			`data: ${JSON.stringify({ type: "response.in_progress", response: { status: "in_progress" } })}\n\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+		expect(pulls()).toBe(4);
+	});
+
+	it("recognizes a CR-only terminal blank line without waiting for another chunk", async () => {
+		const completed = JSON.stringify({ type: "response.completed", response: { status: "completed" } });
+		const { response, pulls } = terminalSseResponse([
+			`data: ${completed}`,
+			"\r",
+			"\r",
 			`data: ${JSON.stringify({ type: "response.in_progress", response: { status: "in_progress" } })}\n\n`,
 		]);
 		const fetchImpl = vi.fn(async () => response);

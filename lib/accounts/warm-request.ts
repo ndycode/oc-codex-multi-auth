@@ -200,37 +200,49 @@ export async function buildWarmRequestBody(model = WARM_MODEL): Promise<RequestB
  * blank line) is the only state worth carrying across chunks — never the
  * whole stream history.
  */
-function splitSseFrames(text: string): { frames: string[]; rest: string } {
-	// SSE permits CRLF, LF, or CR line endings. Normalize complete line
-	// endings to LF before looking for the blank-line frame delimiter. A CR at
-	// the end of the decoded text stays raw for one more chunk so a following
-	// LF is treated as part of the same CRLF pair rather than a second line
-	// ending.
+function normalizeSseChunk(
+	text: string,
+	swallowLeadingLf: boolean,
+): { text: string; swallowLeadingLf: boolean } {
+	// SSE permits CRLF, LF, or CR line endings. A trailing CR is always one
+	// line ending: when the next chunk starts with LF, that LF belongs to the
+	// same CRLF pair and is swallowed. Treating it as complete immediately
+	// lets a CR-only blank line terminate a frame without waiting for more
+	// bytes on an idle connection.
+	let input = text;
+	let skipLf = swallowLeadingLf;
+	if (skipLf && input.startsWith("\n")) {
+		input = input.slice(1);
+		skipLf = false;
+	}
+
 	let normalized = "";
-	let trailingCr = "";
-	for (let index = 0; index < text.length; index += 1) {
-		const char = text[index];
+	for (let index = 0; index < input.length; index += 1) {
+		const char = input[index];
 		if (char !== "\r") {
 			normalized += char;
 			continue;
 		}
-		if (index === text.length - 1) {
-			trailingCr = "\r";
-		} else {
-			normalized += "\n";
-			if (text[index + 1] === "\n") index += 1;
+		normalized += "\n";
+		if (input[index + 1] === "\n") {
+			index += 1;
+		} else if (index === input.length - 1) {
+			skipLf = true;
 		}
 	}
+	return { text: normalized, swallowLeadingLf: skipLf };
+}
 
+function splitSseFrames(text: string): { frames: string[]; rest: string } {
 	const frames: string[] = [];
-	let rest = normalized;
+	let rest = text;
 	for (;;) {
 		const index = rest.indexOf("\n\n");
 		if (index === -1) break;
 		frames.push(rest.slice(0, index));
 		rest = rest.slice(index + 2);
 	}
-	return { frames, rest: rest + trailingCr };
+	return { frames, rest };
 }
 
 /**
@@ -293,6 +305,7 @@ async function drainWarmStream(
 	// The only retained state is the last *incomplete* frame: complete frames
 	// are inspected and dropped, so the buffer cannot grow with stream length.
 	let pending = "";
+	let swallowLeadingLf = false;
 	let drainedBytes = 0;
 	try {
 		for (;;) {
@@ -300,7 +313,12 @@ async function drainWarmStream(
 			if (done) break;
 			if (value) {
 				drainedBytes += value.byteLength;
-				pending += decoder.decode(value, { stream: true });
+				const normalized = normalizeSseChunk(
+					decoder.decode(value, { stream: true }),
+					swallowLeadingLf,
+				);
+				swallowLeadingLf = normalized.swallowLeadingLf;
+				pending += normalized.text;
 				const { frames, rest } = splitSseFrames(pending);
 				pending = rest;
 				let terminal = false;
