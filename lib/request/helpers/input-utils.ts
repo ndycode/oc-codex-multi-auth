@@ -20,10 +20,12 @@ export const getContentText = (item: InputItem): string => {
 		return item.content;
 	}
 	if (Array.isArray(item.content)) {
-		return item.content
-			.filter((c) => c.type === "input_text" && c.text)
-			.map((c) => c.text)
-			.join("\n");
+		let text = "";
+		for (const part of item.content) {
+			if (part.type !== "input_text" || !part.text) continue;
+			text = text ? `${text}\n${part.text}` : part.text;
+		}
+		return text;
 	}
 	return "";
 };
@@ -97,21 +99,29 @@ export function filterOpenCodeSystemPromptsWithCachedPrompt(
 ): InputItem[] | undefined {
 	if (!Array.isArray(input)) return input;
 
-	return input.flatMap((item) => {
-		if (item.role === "user") return [item];
-
-		if (!isOpenCodeSystemPrompt(item, cachedPrompt)) {
-			return [item];
+	let result: InputItem[] | null = null;
+	for (let index = 0; index < input.length; index += 1) {
+		const item = input[index];
+		if (!item) continue;
+		let replacement: InputItem | null = item;
+		if (item.role !== "user" && isOpenCodeSystemPrompt(item, cachedPrompt)) {
+			const contentText = getContentText(item);
+			const preservedContext = extractOpenCodeContext(contentText);
+			replacement = preservedContext
+				? replaceContentText(item, preservedContext)
+				: null;
 		}
 
-		const contentText = getContentText(item);
-		const preservedContext = extractOpenCodeContext(contentText);
-		if (preservedContext) {
-			return [replaceContentText(item, preservedContext)];
+		if (result) {
+			if (replacement) result.push(replacement);
+			continue;
 		}
-
-		return [];
-	});
+		if (replacement !== item) {
+			result = input.slice(0, index);
+			if (replacement) result.push(replacement);
+		}
+	}
+	return result ?? input;
 }
 
 const getCallId = (item: InputItem): string | null => {
@@ -179,35 +189,41 @@ export const normalizeOrphanedToolOutputs = (
 	const { functionCallIds, localShellCallIds, customToolCallIds } =
 		collectCallIds(input);
 
-	return input.map((item) => {
+	let result: InputItem[] | null = null;
+	for (let index = 0; index < input.length; index += 1) {
+		const item = input[index];
+		if (!item) continue;
+		let replacement = item;
 		if (item.type === "function_call_output") {
 			const callId = getCallId(item);
 			const hasMatch =
 				!!callId &&
 				(functionCallIds.has(callId) || localShellCallIds.has(callId));
 			if (!hasMatch) {
-				return convertOrphanedOutputToMessage(item, callId);
+				replacement = convertOrphanedOutputToMessage(item, callId);
 			}
-		}
-
-		if (item.type === "custom_tool_call_output") {
+		} else if (item.type === "custom_tool_call_output") {
 			const callId = getCallId(item);
 			const hasMatch = !!callId && customToolCallIds.has(callId);
 			if (!hasMatch) {
-				return convertOrphanedOutputToMessage(item, callId);
+				replacement = convertOrphanedOutputToMessage(item, callId);
 			}
-		}
-
-		if (item.type === "local_shell_call_output") {
+		} else if (item.type === "local_shell_call_output") {
 			const callId = getCallId(item);
 			const hasMatch = !!callId && localShellCallIds.has(callId);
 			if (!hasMatch) {
-				return convertOrphanedOutputToMessage(item, callId);
+				replacement = convertOrphanedOutputToMessage(item, callId);
 			}
 		}
 
-		return item;
-	});
+		if (result) {
+			result.push(replacement);
+		} else if (replacement !== item) {
+			result = input.slice(0, index);
+			result.push(replacement);
+		}
+	}
+	return result ?? input;
 };
 
 const CANCELLED_TOOL_OUTPUT = "Operation cancelled by user";
@@ -229,10 +245,12 @@ const collectOutputCallIds = (input: InputItem[]): Set<string> => {
 
 export const injectMissingToolOutputs = (input: InputItem[]): InputItem[] => {
 	const outputCallIds = collectOutputCallIds(input);
-	const result: InputItem[] = [];
+	let result: InputItem[] | null = null;
 
-	for (const item of input) {
-		result.push(item);
+	for (let index = 0; index < input.length; index += 1) {
+		const item = input[index];
+		if (!item) continue;
+		if (result) result.push(item);
 
 		if (
 			item.type === "function_call" ||
@@ -248,6 +266,7 @@ export const injectMissingToolOutputs = (input: InputItem[]): InputItem[] => {
 							? "local_shell_call_output"
 							: "custom_tool_call_output";
 
+				if (!result) result = input.slice(0, index + 1);
 				result.push({
 					type: outputType,
 					call_id: callId,
@@ -257,5 +276,5 @@ export const injectMissingToolOutputs = (input: InputItem[]): InputItem[] => {
 		}
 	}
 
-	return result;
+	return result ?? input;
 };

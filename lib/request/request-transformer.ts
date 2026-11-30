@@ -1,4 +1,4 @@
-import { logDebug, logWarn } from "../logger.js";
+import { DEBUG_ENABLED, logDebug, logWarn } from "../logger.js";
 import {
 	TOOL_REMAP_MESSAGE,
 	ensureInstructionIdentity,
@@ -70,7 +70,7 @@ const DEFAULT_NORMALIZED_MODEL = GPT_6_SOL_MODEL_ID;
  * @param model - Original model name (e.g., "gpt-5-codex-low", "openai/gpt-5-codex")
  * @returns Normalized model name (e.g., "gpt-5-codex", "gpt-5.1-codex-max")
  */
-export function normalizeModel(model: string | undefined): string {
+function normalizeModelUncached(model: string | undefined): string {
 	if (!model) return DEFAULT_NORMALIZED_MODEL;
 
 	// Strip provider prefix if present (e.g., "openai/gpt-5-codex" → "gpt-5-codex").
@@ -266,6 +266,27 @@ export function normalizeModel(model: string | undefined): string {
 
 	// Default fallback
 	return DEFAULT_NORMALIZED_MODEL;
+}
+
+const NORMALIZED_MODEL_CACHE_LIMIT = 256;
+const normalizedModelCache = new Map<string, string>();
+
+/**
+ * Memoized public normalizer. Model strings repeat for the life of a session,
+ * while verbose display-name normalization otherwise reruns a chain of regexes
+ * through model resolution, request transformation, and reasoning selection.
+ */
+export function normalizeModel(model: string | undefined): string {
+	if (!model) return DEFAULT_NORMALIZED_MODEL;
+	const cached = normalizedModelCache.get(model);
+	if (cached !== undefined) return cached;
+	const normalized = normalizeModelUncached(model);
+	if (normalizedModelCache.size >= NORMALIZED_MODEL_CACHE_LIMIT) {
+		const oldest = normalizedModelCache.keys().next().value;
+		if (oldest !== undefined) normalizedModelCache.delete(oldest);
+	}
+	normalizedModelCache.set(model, normalized);
+	return normalized;
 }
 
 /**
@@ -1319,32 +1340,38 @@ export async function transformRequestBody(
 				}) ?? inputItems;
 		}
 
-		// Debug: Log original input message IDs before filtering
-		const originalIds = inputItems
-			.filter((item) => item.id)
-			.map((item) => item.id);
-		if (originalIds.length > 0) {
-			logDebug(
-				`Filtering ${originalIds.length} message IDs from input:`,
-				originalIds,
-			);
+		// ID scans exist only for diagnostics. Skipping them when logging is off
+		// avoids two extra passes and arrays on every non-trivial request.
+		let originalIds: Array<InputItem["id"]> = [];
+		if (DEBUG_ENABLED) {
+			originalIds = inputItems
+				.filter((item) => item.id)
+				.map((item) => item.id);
+			if (originalIds.length > 0) {
+				logDebug(
+					`Filtering ${originalIds.length} message IDs from input:`,
+					originalIds,
+				);
+			}
 		}
 
 		inputItems = filterInput(inputItems) ?? inputItems;
 		body.input = inputItems;
 
-		// istanbul ignore next -- filterInput always removes IDs; this is defensive debug code
-		const remainingIds = (body.input || [])
-			.filter((item) => item.id)
-			.map((item) => item.id);
-		// istanbul ignore if -- filterInput always removes IDs; defensive debug warning
-		if (remainingIds.length > 0) {
-			logWarn(
-				`WARNING: ${remainingIds.length} IDs still present after filtering:`,
-				remainingIds,
-			);
-		} else if (originalIds.length > 0) {
-			logDebug(`Successfully removed all ${originalIds.length} message IDs`);
+		if (DEBUG_ENABLED) {
+			// istanbul ignore next -- filterInput always removes IDs; defensive debug code
+			const remainingIds = (body.input || [])
+				.filter((item) => item.id)
+				.map((item) => item.id);
+			// istanbul ignore if -- filterInput always removes IDs; defensive debug warning
+			if (remainingIds.length > 0) {
+				logWarn(
+					`WARNING: ${remainingIds.length} IDs still present after filtering:`,
+					remainingIds,
+				);
+			} else if (originalIds.length > 0) {
+				logDebug(`Successfully removed all ${originalIds.length} message IDs`);
+			}
 		}
 
 		if (codexMode) {
