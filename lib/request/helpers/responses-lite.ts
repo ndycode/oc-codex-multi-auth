@@ -247,7 +247,7 @@ function instructionsMessage(instructions: string): InputItem {
  * is dropped, as Codex omits the field rather than sending `none`.
  *
  * The canonical transformed body is always kept in the classic shape. The wire
- * shape is a per-attempt, model-dependent view of it, derived from a deep copy
+ * shape is a per-attempt, model-dependent view of it, derived copy-on-write
  * so the canonical body is never mutated.
  *
  * This matters for the unsupported-model fallback: a `gpt-5.6-sol` request that
