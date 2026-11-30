@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { OAUTH_CALLBACK_PATH, OAUTH_CALLBACK_PORT } from "../lib/oauth-constants.js";
 import { transformRequestBody } from "../lib/request/request-transformer.js";
-import type { RequestBody, UserConfig } from "../lib/types.js";
+import { normalizeCyberAccessProgram } from "../lib/request/helpers/cyber-access.js";
+import type { ConfigOptions, RequestBody, UserConfig } from "../lib/types.js";
 import { PluginConfigSchema } from "../lib/schemas.js";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -412,6 +413,23 @@ describe("runtime documentation parity", () => {
 		const maximum = Number(bounds?.[1]);
 		expect(PluginConfigSchema.safeParse({ quotaStatus: { prefix: "x".repeat(maximum) } }).success).toBe(true);
 		expect(PluginConfigSchema.safeParse({ quotaStatus: { prefix: "x".repeat(maximum + 1) } }).success).toBe(false);
+	});
+
+	it("keeps the documented cyberAccessProgram values aligned with the runtime option", () => {
+		const validPrograms = ["standard", "daybreak_blue", "daybreak_red"] as const;
+		for (const program of validPrograms) {
+			expect(normalizeCyberAccessProgram(program)).toBe(program);
+			const option: ConfigOptions = { cyberAccessProgram: program };
+			expect(option.cyberAccessProgram).toBe(program);
+		}
+		expect(normalizeCyberAccessProgram("bogus")).toBeUndefined();
+
+		const configRow = readRepoFile("docs/development/CONFIG_FIELDS.md")
+			.split("\n")
+			.find((line) => line.startsWith("| `provider.openai.options.cyberAccessProgram` |"));
+		expect(configRow).toBeDefined();
+		for (const program of validPrograms) expect(configRow).toContain(program);
+		expect(readRepoFile("docs/configuration.md")).toContain("cyberAccessProgram");
 	});
 
 	it("keeps codex-help advertised topics aligned with implemented sections", () => {

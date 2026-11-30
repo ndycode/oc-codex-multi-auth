@@ -3248,6 +3248,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 						// the loop with a different model, and the message names that model.
 						const fetchedAccountKeys = new Set<string>();
 						const unsupportedAccountKeys = new Set<string>();
+						let daybreakAccessRefusal: { served: string } | null = null;
 						let restartAccountTraversalWithFallback = false;
 						let restartAccountTraversalAfterWorkspaceDeactivation = false;
 						// Daybreak traffic keys pools and entitlements as `<model>-daybreak`,
@@ -3448,6 +3449,10 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 				const account = creditsChoice?.account ?? selected;
 				if (!account || attempted.has(account.index)) {
 					break;
+				}
+				if (isKnownUnsupported(account)) {
+					attempted.add(account.index);
+					continue;
 				}
 							attempted.add(account.index);
 							// Hybrid's last-resort result is not necessarily eligible. Requests
@@ -4417,18 +4422,61 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 																													return errorResponse;
 																											}
 
+					let responsePeekElapsedMs = 0;
 					if (daybreakRequested) {
 						// An account without the program answers 200 and echoes
 						// `standard`: check the first response event before forwarding
 						// anything, and move on instead of passing off a standard turn.
-						const peeked = await peekServedCyberAccessProgram(response);
+						let peeked: Awaited<ReturnType<typeof peekServedCyberAccessProgram>>;
+						try {
+							peeked = await peekServedCyberAccessProgram(response, {
+								signal: abortSignal,
+								streamStallTimeoutMs,
+								maxStreamDurationMs,
+							});
+						} catch (peekError) {
+							if (abortSignal?.aborted || (peekError instanceof Error && peekError.name === "AbortError")) {
+								throw peekError;
+							}
+							accountManager.refundToken(account, modelFamily, model);
+							accountManager.recordFailure(account, modelFamily, model);
+							circuitBreaker.recordFailure();
+							account.lastSwitchReason = "rotation";
+							runtimeMetrics.failedRequests++;
+							runtimeMetrics.accountRotations++;
+							runtimeMetrics.lastError =
+								peekError instanceof Error ? peekError.message : String(peekError);
+							runtimeMetrics.lastErrorCategory = "stream";
+							logWarn(
+								`Daybreak response verification failed for account ${account.index + 1}: ${runtimeMetrics.lastError}. Rotating.`,
+							);
+							consumeRetryBudget("server", "Daybreak response verification failure");
+							break;
+						}
 						response = peeked.response;
-						if (peeked.served !== undefined && peeked.served !== requestedCyberAccessProgram) {
+						responsePeekElapsedMs = peeked.elapsedMs;
+						if (peeked.served === undefined) {
+							await response.body?.cancel().catch(() => undefined);
+							accountManager.refundToken(account, modelFamily, model);
+							accountManager.recordFailure(account, modelFamily, model);
+							circuitBreaker.recordFailure();
+							account.lastSwitchReason = "rotation";
+							runtimeMetrics.failedRequests++;
+							runtimeMetrics.accountRotations++;
+							runtimeMetrics.lastError = `Account ${account.index + 1} returned an unverifiable ${model} response for ${requestedCyberAccessProgram}`;
+							runtimeMetrics.lastErrorCategory = "stream";
+							logWarn(`${runtimeMetrics.lastError}. Trying the next account.`);
+							consumeRetryBudget("server", "Unverifiable Daybreak response");
+							break;
+						}
+						if (peeked.served !== requestedCyberAccessProgram) {
+							const served = peeked.served ?? "standard";
+							daybreakAccessRefusal = { served };
 							await response.body?.cancel().catch(() => undefined);
 							unsupportedAccountKeys.add(getAccountDiagnosticsKey(account));
 							if (poolModel) modelEntitlements.markUnsupported(getCreditsAccountKey(account), poolModel);
 							accountManager.refundToken(account, modelFamily, model);
-							runtimeMetrics.lastError = `Account ${account.index + 1} served ${model} as ${peeked.served ?? "standard"} instead of ${requestedCyberAccessProgram}`;
+							runtimeMetrics.lastError = `Account ${account.index + 1} served ${model} as ${served} instead of ${requestedCyberAccessProgram}`;
 							runtimeMetrics.lastErrorCategory = "unsupported-model";
 							logWarn(`${runtimeMetrics.lastError}. Trying the next account.`);
 							if (attempted.size < Math.max(1, accountCount)) {
@@ -4441,7 +4489,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 									error: {
 										type: "access_program_not_enabled",
 										code: "access_program_not_enabled",
-										message: `No eligible account served ${model} with ${requestedCyberAccessProgram}; the backend downgraded the request to ${peeked.served ?? "standard"}.`,
+										message: `No eligible account served ${model} with ${requestedCyberAccessProgram}; the backend downgraded the request to ${served}.`,
 									},
 								}),
 								{ status: 403, headers: { "content-type": "application/json; charset=utf-8" } },
@@ -4454,7 +4502,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 					try {
 						successResponse = await handleSuccessResponse(response, isStreaming, {
 							streamStallTimeoutMs,
-							maxStreamDurationMs,
+							maxStreamDurationMs: Math.max(1_000, maxStreamDurationMs - responsePeekElapsedMs),
 						});
 					} catch (streamError) {
 						// A stream stall or SSE-parse failure happened AFTER a token was
@@ -4585,6 +4633,27 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 							const unavailableCount = poolAccounts.filter(
 								(account) => !fetchedAccountKeys.has(getAccountDiagnosticsKey(account)),
 							).length;
+							if (
+								daybreakAccessRefusal &&
+								unsupportedCount > 0 &&
+								poolAccountCount > 0 &&
+								poolAccounts.every((poolAccount) => isKnownUnsupported(poolAccount))
+							) {
+								const message = `No eligible account in the strict pool served ${effectiveModel} with ${requestedCyberAccessProgram}; the backend downgraded the request to ${daybreakAccessRefusal.served}.`;
+								runtimeMetrics.failedRequests++;
+								runtimeMetrics.lastError = message;
+								runtimeMetrics.lastErrorCategory = "unsupported-model";
+								return new Response(
+									JSON.stringify({
+										error: {
+											type: "access_program_not_enabled",
+											code: "access_program_not_enabled",
+											message,
+										},
+									}),
+									{ status: 403, headers: { "content-type": "application/json; charset=utf-8" } },
+								);
+							}
 							const waitDetail =
 								poolWaitMs > 0
 									? ` Try again in ${formatWaitTime(poolWaitMs)}.`

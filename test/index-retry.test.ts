@@ -565,13 +565,17 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 			);
 
 		const loadFetcher = async () => {
-			const { OpenAIAuthPlugin } = (await import("../index.js")) as any;
-			const client = { tui: { showToast: vi.fn() }, auth: { set: vi.fn() } } as any;
-			const plugin = await OpenAIAuthPlugin({ client } as any);
-			const getAuth = async () => ({
-				type: "oauth" as const, access: "a", refresh: "r", expires: Date.now() + 60_000, multiAccount: true,
-			});
-			return (await (plugin.auth as any).loader(getAuth, { options: {}, models: {} } as any)) as any;
+			const { OpenAIAuthPlugin } = await import("../index.js");
+			const client = { tui: { showToast: vi.fn() }, auth: { set: vi.fn() } };
+			const plugin = await OpenAIAuthPlugin({ client } as unknown as Parameters<typeof OpenAIAuthPlugin>[0]);
+			if (!plugin.auth || !("loader" in plugin.auth) || !plugin.auth.loader) throw new Error("Missing auth loader");
+			const sdk = await plugin.auth.loader(async () => ({
+				type: "oauth" as const,
+				access: "a",
+				refresh: "r",
+				expires: Date.now() + 60_000,
+			}), { options: {}, models: {} } as Parameters<typeof plugin.auth.loader>[1]);
+			return sdk as { fetch: (url: string, init: RequestInit) => Promise<Response> };
 		};
 
 		it("moves to the next account when the backend silently downgrades to standard", async () => {
@@ -606,6 +610,47 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 			const body = await response.json();
 			expect(body.error.code).toBe("access_program_not_enabled");
 			expect(fetchMock).toHaveBeenCalledTimes(2);
+		});
+
+		it("rotates when the first response disconnects before verification", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock
+				.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.error(new Error("socket reset"));
+					},
+				}), { status: 200, headers: { "content-type": "text/event-stream" } }))
+				.mockResolvedValueOnce(sse("daybreak_blue"));
+
+			const fetchPromise = sdk.fetch("https://example.com", {});
+			await vi.runAllTimersAsync();
+			const response = await fetchPromise;
+
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(response.status).toBe(200);
+		});
+
+		it("detects a plain-JSON downgrade instead of forwarding it", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock
+				.mockResolvedValueOnce(new Response(JSON.stringify({
+					model: "gpt-6-sol",
+					access_programs: { cyber: "standard" },
+				}), { status: 200, headers: { "content-type": "application/json" } }))
+				.mockResolvedValueOnce(sse("daybreak_blue"));
+
+			const fetchPromise = sdk.fetch("https://example.com", {});
+			await vi.runAllTimersAsync();
+			const response = await fetchPromise;
+
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(response.status).toBe(200);
 		});
 
 		it("returns a model-level Daybreak refusal without trying other accounts", async () => {
