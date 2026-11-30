@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	classifyCyberAccessError,
 	getCyberAccessPoolKey,
@@ -13,6 +13,10 @@ import {
 import { normalizeModel } from "../lib/request/request-transformer.js";
 import { getModelAccountPool, getModelAccountPoolMode } from "../lib/config.js";
 import type { PluginConfig } from "../lib/types.js";
+
+afterEach(() => {
+	vi.useRealTimers();
+});
 
 describe("Daybreak selector", () => {
 	it.each([
@@ -124,6 +128,38 @@ describe("Daybreak pools and errors", () => {
 		expect(peeked.served).toBe("daybreak_blue");
 		expect(peeked.response.headers.get("x-test")).toBe("1");
 		expect(await peeked.response.text()).toBe(created + rest);
+	});
+
+	it("joins multi-line SSE data and accepts CRLF framing", async () => {
+		const body =
+			'data: {"type":"response.created",\r\n' +
+			'data: "response":{"access_programs":{"cyber":"daybreak_red"}}}\r\n\r\n';
+		const peeked = await peekServedCyberAccessProgram(new Response(body));
+		expect(peeked.served).toBe("daybreak_red");
+	});
+
+	it("reads the top-level program from a plain JSON response", async () => {
+		const peeked = await peekServedCyberAccessProgram(new Response(JSON.stringify({
+			model: "gpt-6-sol",
+			access_programs: { cyber: "standard" },
+		})));
+		expect(peeked.served).toBe("standard");
+	});
+
+	it("times out a stalled pre-event peek", async () => {
+		vi.useFakeTimers();
+		const source = new Response(new ReadableStream<Uint8Array>({
+			start() {
+				// Never produces a chunk: the peek must not wait for conversion deadlines.
+			},
+		}));
+		const peeking = peekServedCyberAccessProgram(source, {
+			streamStallTimeoutMs: 1_000,
+			maxStreamDurationMs: 5_000,
+		});
+		const assertion = expect(peeking).rejects.toMatchObject({ code: "STREAM_STALL_TIMEOUT" });
+		await vi.advanceTimersByTimeAsync(1_000);
+		await assertion;
 	});
 
 	it("reports null for a response without access_programs", async () => {

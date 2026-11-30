@@ -18,6 +18,11 @@
  */
 
 import type { RequestBody } from "../../types.js";
+import { RequestError } from "../../errors.js";
+import {
+	DEFAULT_MAX_STREAM_DURATION_MS,
+	DEFAULT_STREAM_STALL_TIMEOUT_MS,
+} from "../response-handler.js";
 import { getEffortSuffix, stripEffortSuffix } from "./effort-suffix.js";
 
 export const CYBER_ACCESS_PROGRAMS = ["standard", "daybreak_blue", "daybreak_red"] as const;
@@ -94,6 +99,65 @@ export function classifyCyberAccessError(status: number, errorBody: unknown): Cy
 
 const MAX_PEEK_BYTES = 64 * 1024;
 
+type ReaderReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>;
+
+type PeekOptions = {
+	signal?: AbortSignal | null;
+	streamStallTimeoutMs?: number;
+	maxStreamDurationMs?: number;
+};
+
+function abortError(signal: AbortSignal | null | undefined): Error {
+	const reason = signal?.reason;
+	if (reason instanceof Error) {
+		if (reason.name !== "AbortError") reason.name = "AbortError";
+		return reason;
+	}
+	const error = new Error(typeof reason === "string" && reason ? reason : "Aborted");
+	error.name = "AbortError";
+	return error;
+}
+
+function timeoutError(): RequestError {
+	return new RequestError("Timed out waiting for the first Daybreak response event", {
+		code: "STREAM_STALL_TIMEOUT",
+	});
+}
+
+async function readWithDeadline(
+	reader: ReadableStreamDefaultReader<Uint8Array>,
+	timeoutMs: number,
+	signal: AbortSignal | null | undefined,
+): Promise<ReaderReadResult> {
+	if (signal?.aborted) throw abortError(signal);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let onAbort: (() => void) | undefined;
+	try {
+		return await new Promise<ReaderReadResult>((resolve, reject) => {
+			timer = setTimeout(() => reject(timeoutError()), timeoutMs);
+			if (signal) {
+				onAbort = () => reject(abortError(signal));
+				signal.addEventListener("abort", onAbort, { once: true });
+			}
+			reader.read().then(resolve, reject);
+		});
+	} finally {
+		if (timer) clearTimeout(timer);
+		if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+	}
+}
+
+function cancelAndRelease(reader: ReadableStreamDefaultReader<Uint8Array>): void {
+	void reader.cancel().catch(() => undefined).finally(() => {
+		try {
+			reader.releaseLock();
+		} catch {
+			// A cancellation implementation can keep a read pending; the discarded
+			// response is never replayed in that case, so there is nothing to unlock.
+		}
+	});
+}
+
 /**
  * Read the stream up to the first event that carries a `response` object and
  * report its `access_programs.cyber`. The returned response replays every
@@ -103,8 +167,9 @@ const MAX_PEEK_BYTES = 64 * 1024;
  */
 export async function peekServedCyberAccessProgram(
 	response: Response,
-): Promise<{ response: Response; served: CyberAccessProgram | null | undefined }> {
-	if (!response.body) return { response, served: undefined };
+	options: PeekOptions = {},
+): Promise<{ response: Response; served: CyberAccessProgram | null | undefined; elapsedMs: number }> {
+	if (!response.body) return { response, served: undefined, elapsedMs: 0 };
 	const reader = response.body.getReader();
 	const chunks: Uint8Array[] = [];
 	const decoder = new TextDecoder();
@@ -112,29 +177,68 @@ export async function peekServedCyberAccessProgram(
 	let size = 0;
 	let served: CyberAccessProgram | null | undefined;
 	let done = false;
-	while (served === undefined && size < MAX_PEEK_BYTES) {
-		const result = await reader.read();
-		if (result.done) {
-			done = true;
-			break;
+	const startedAt = Date.now();
+	const stallTimeoutMs = Math.max(
+		1_000,
+		Math.floor(options.streamStallTimeoutMs ?? DEFAULT_STREAM_STALL_TIMEOUT_MS),
+	);
+	const maxDurationMs = Math.max(
+		1_000,
+		Math.floor(options.maxStreamDurationMs ?? DEFAULT_MAX_STREAM_DURATION_MS),
+	);
+	const deadline = startedAt + maxDurationMs;
+	try {
+		while (served === undefined && size < MAX_PEEK_BYTES) {
+			const remaining = deadline - Date.now();
+			if (remaining <= 0) throw timeoutError();
+			let result: ReaderReadResult;
+			try {
+				result = await readWithDeadline(
+					reader,
+					Math.min(stallTimeoutMs, remaining),
+					options.signal,
+				);
+			} catch (error) {
+				cancelAndRelease(reader);
+				throw error;
+			}
+			if (result.done) {
+				done = true;
+				text += decoder.decode();
+				break;
+			}
+			chunks.push(result.value);
+			size += result.value.byteLength;
+			text += decoder.decode(result.value, { stream: true });
+			served = findServedProgram(text, false);
 		}
-		chunks.push(result.value);
-		size += result.value.byteLength;
-		text += decoder.decode(result.value, { stream: true });
-		served = findServedProgram(text);
+	} catch (error) {
+		if (!(error instanceof RequestError) && !(error instanceof Error && error.name === "AbortError")) {
+			cancelAndRelease(reader);
+		}
+		throw error;
 	}
+	if (served === undefined && done) served = findServedProgram(text, true);
 	const replay = new ReadableStream<Uint8Array>({
 		start(controller) {
 			for (const chunk of chunks) controller.enqueue(chunk);
 			if (done) controller.close();
 		},
 		async pull(controller) {
+			if (done) return;
 			const result = await reader.read();
 			if (result.done) controller.close();
 			else controller.enqueue(result.value);
 		},
 		cancel(reason) {
-			return reader.cancel(reason);
+			return reader.cancel(reason).finally(() => {
+				try {
+					reader.releaseLock();
+				} catch {
+					// A cancellation implementation can keep a read pending; the
+					// underlying source is already cancelled in that case.
+				}
+			});
 		},
 	});
 	return {
@@ -144,26 +248,49 @@ export async function peekServedCyberAccessProgram(
 			headers: response.headers,
 		}),
 		served,
+		elapsedMs: Date.now() - startedAt,
 	};
 }
 
-function findServedProgram(text: string): CyberAccessProgram | null | undefined {
-	for (const line of text.split("\n")) {
-		if (!line.startsWith("data:")) continue;
-		const payload = line.slice(5).trim();
-		if (!payload || payload === "[DONE]") continue;
-		let event: unknown;
-		try {
-			event = JSON.parse(payload);
-		} catch {
-			continue;
-		}
-		if (!event || typeof event !== "object") continue;
-		const response = (event as { response?: unknown }).response;
-		if (!response || typeof response !== "object") continue;
-		const programs = (response as { access_programs?: unknown }).access_programs;
-		if (!programs || typeof programs !== "object") return null;
-		return normalizeCyberAccessProgram((programs as { cyber?: unknown }).cyber) ?? null;
+function extractAccessProgram(response: unknown): CyberAccessProgram | null | undefined {
+	if (!response || typeof response !== "object") return undefined;
+	const programs = (response as { access_programs?: unknown }).access_programs;
+	if (!programs || typeof programs !== "object") return null;
+	return normalizeCyberAccessProgram((programs as { cyber?: unknown }).cyber) ?? null;
+}
+
+function parseJson(text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return undefined;
 	}
-	return undefined;
+}
+
+function findServedProgram(text: string, eof: boolean): CyberAccessProgram | null | undefined {
+	// WHATWG SSE accepts LF, CRLF, and CR line endings. Normalize for analysis only;
+	// the byte chunks replayed to the caller are never rewritten.
+	const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+	const frames = normalized.split("\n\n");
+	const completeFrames = eof ? frames : frames.slice(0, -1);
+	for (const frame of completeFrames) {
+		const payloads: string[] = [];
+		for (const line of frame.split("\n")) {
+			if (!line.startsWith("data:")) continue;
+			payloads.push(line.slice(5).replace(/^ /, "").trimEnd());
+		}
+		if (payloads.length === 0) continue;
+		const joined = payloads.join("\n");
+		if (!joined || joined === "[DONE]") continue;
+		const event = parseJson(joined);
+		const served = extractAccessProgram((event as { response?: unknown } | undefined)?.response);
+		if (served !== undefined) return served;
+	}
+
+	// Non-streaming Responses payloads are plain JSON rather than SSE. They may
+	// arrive in several chunks, so only a parseable complete object is evidence.
+	const trimmed = text.trim();
+	if (!trimmed.startsWith("{") || trimmed.startsWith("{") && trimmed.includes("\ndata:")) return undefined;
+	const json = parseJson(trimmed);
+	return extractAccessProgram(json);
 }

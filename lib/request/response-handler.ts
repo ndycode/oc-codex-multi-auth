@@ -6,7 +6,7 @@ import type { SSEEventData } from "../types.js";
 const log = createLogger("response-handler");
 
 export const MAX_SSE_SIZE = 10 * 1024 * 1024; // 10MB limit to prevent memory exhaustion
-const DEFAULT_STREAM_STALL_TIMEOUT_MS = 45_000;
+export const DEFAULT_STREAM_STALL_TIMEOUT_MS = 45_000;
 /**
  * Overall post-headers deadline for a non-streaming SSE conversion.
  *
@@ -15,7 +15,7 @@ const DEFAULT_STREAM_STALL_TIMEOUT_MS = 45_000;
  * per 44s under the 45s default) used to hang the conversion forever. This
  * deadline is armed once and never re-armed.
  */
-const DEFAULT_MAX_STREAM_DURATION_MS = 5 * 60_000;
+export const DEFAULT_MAX_STREAM_DURATION_MS = 5 * 60_000;
 const STREAM_ERROR_CODE = "stream_error";
 
 /** Defaults for {@link readBoundedResponseText}. */
