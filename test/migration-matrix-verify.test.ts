@@ -150,9 +150,10 @@ describe("VERIFY: 6b marker collision", () => {
 			for (let i = 0; i < 3; i++) {
 				await fs.writeFile(f, JSON.stringify(mkV3([`rt-collision-${i}`])));
 				await saveAccounts(mkV3([`rt-collision-${i}`]));
-				// [FIXED] markers carry a timestamp+nonce so same-ms migrations
-				// cannot collide — every migration produces a distinct name even
-				// though only the newest survives the stale-marker retirement.
+				// [FIXED] markers carry a timestamp+monotonic-sequence+nonce so
+				// same-ms migrations cannot collide or misorder on coarse-mtime
+				// filesystems — every migration produces a distinct surviving
+				// newest name even though stale markers are retired.
 				for (const name of (await fs.readdir(d)).filter((n) =>
 					n.includes(".migrated-to-keychain."),
 				)) {
@@ -168,6 +169,9 @@ describe("VERIFY: 6b marker collision", () => {
 		// resurrect through the load fallback.
 		const markers = (await fs.readdir(d)).filter((n) => n.includes(".migrated-to-keychain."));
 		expect(markers.length).toBe(1);
+		// Atomic refresh appends a 25-character temp suffix. Keep even the
+		// longer flagged-account marker family below encrypted-filename limits.
+		expect(markers[0]!.length + 28 + 25).toBeLessThanOrEqual(143);
 		const surviving = JSON.parse(
 			await fs.readFile(join(d, markers[0]!), "utf-8"),
 		) as { accounts: Array<{ refreshToken: string }> };
