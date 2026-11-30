@@ -6,10 +6,12 @@
  * and lets the compile cache activate before that graph is compiled.
  */
 
-import { enableCompileCache } from "node:module";
+import * as nodeModule from "node:module";
 import type { TuiPluginModule } from "@opencode-ai/plugin/tui";
 
-enableCompileCache();
+// Node 20 is still exercised by CI even though compile caching only
+// exists in newer runtimes; treat the API as optional.
+(nodeModule as { enableCompileCache?: () => void }).enableCompileCache?.();
 
 type RuntimeModule = typeof import("./tui-runtime.js");
 

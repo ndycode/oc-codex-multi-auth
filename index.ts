@@ -8,13 +8,15 @@
  * compile cache be enabled before any implementation module is compiled.
  */
 
-import { enableCompileCache } from "node:module";
+import * as nodeModule from "node:module";
 import type { Plugin } from "@opencode-ai/plugin";
 
 // Best-effort by design: Node treats compile-cache activation as an
 // optimization rather than a hard dependency and reports failures instead of
 // throwing. Call it before the implementation graph is dynamically imported.
-enableCompileCache();
+// Node 20 is still exercised by CI even though compile caching only
+// exists in newer runtimes; treat the API as optional.
+(nodeModule as { enableCompileCache?: () => void }).enableCompileCache?.();
 
 type RuntimeModule = typeof import("./index-runtime.js");
 
