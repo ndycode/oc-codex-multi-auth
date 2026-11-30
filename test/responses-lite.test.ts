@@ -316,8 +316,11 @@ describe("responses-lite", () => {
 
 		it("drops reasoning.summary none instead of sending it", () => {
 			const body = makeBody({ model: "gpt-5.5", reasoning: { effort: "low", summary: "none" } });
+			const reasoningRef = body.reasoning;
 			const shaped = JSON.parse(JSON.stringify(shapeBodyForModel(body)));
 			expect(shaped.reasoning).toEqual({ effort: "low" });
+			expect(body.reasoning).toBe(reasoningRef);
+			expect(body.reasoning).toEqual({ effort: "low", summary: "none" });
 		});
 
 		it("shapes a lite model without mutating the canonical body", () => {

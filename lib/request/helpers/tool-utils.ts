@@ -163,7 +163,8 @@ function cleanupSchema(schema: Record<string, unknown>): Record<string, unknown>
 		const required = next.required as string[];
 
 		const validRequired = required.filter((key: string) =>
-			Object.prototype.hasOwnProperty.call(properties, key),
+			Object.prototype.hasOwnProperty.call(properties, key) &&
+			properties[key] !== undefined,
 		);
 
 		if (validRequired.length === 0) {
