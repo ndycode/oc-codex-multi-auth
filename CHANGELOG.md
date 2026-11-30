@@ -7,6 +7,18 @@ The current stable release line is `6.x`. This file is the complete release hist
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.34.0] - 2026-11-30
+
+### Added
+- Daybreak access programs can now be requested on mainline models with a `-daybreak` model ID or the `cyberAccessProgram` option. The request sends `access_programs.cyber`, uses a separate `<model>-daybreak` pool key, checks the echoed program before forwarding, rotates after a silent downgrade, and stays on the requested model. ([#311](https://github.com/ndycode/oc-codex-multi-auth/pull/311), thanks @WarGloom)
+
+### Fixed
+- Unknown backend-style model selectors now keep their exact names after provider-prefix removal instead of resolving to a different known model. Known aliases and effort variants still resolve, and unknown selectors keep separate fallback rows. ([#310](https://github.com/ndycode/oc-codex-multi-auth/pull/310), thanks @WarGloom)
+- `codex-warm` now drains the SSE stream to a terminal event before reporting success, so fresh accounts actually open their usage windows. ([#312](https://github.com/ndycode/oc-codex-multi-auth/pull/312), thanks @DenisAraujo68)
+
+### Internal
+- Integrated PRs [#310](https://github.com/ndycode/oc-codex-multi-auth/pull/310), [#311](https://github.com/ndycode/oc-codex-multi-auth/pull/311), and [#312](https://github.com/ndycode/oc-codex-multi-auth/pull/312) at release commit [`d40172d`](https://github.com/ndycode/oc-codex-multi-auth/commit/d40172d216388892344e64fbde357cb8a978ddc6).
+
 ## [6.33.0] - 2026-11-18
 
 ### Added
