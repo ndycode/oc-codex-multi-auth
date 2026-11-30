@@ -365,16 +365,17 @@ describe("convertSseToJson carry-buffer bounds", () => {
 			return original.apply(this, args);
 		});
 		try {
-			// 64 chunks × 1KB of newline-free text: the carried tail grows to
-			// 64KB. Pre-fix, every chunk re-scanned the whole tail (O(n²));
-			// post-fix only the fresh chunk (1KB) is ever searched.
+			// 64 chunks × 1KB of newline-free text: the carried byte tail grows
+			// to 64KB before decoding. Undecoded byte batching bounds every
+			// newline search to one 8KB decode batch; the old string-carry
+			// behavior rescanned the growing tail and reached 64KB.
 			const chunk = encoder.encode("x".repeat(1024));
 			const chunks = Array.from({ length: 64 }, () => chunk);
 			await convertSseToJson(sseResponse(chunks), new Headers());
 		} finally {
 			vi.restoreAllMocks();
 		}
-		expect(longestNewlineScan).toBeLessThanOrEqual(4096);
+		expect(longestNewlineScan).toBeLessThanOrEqual(8192);
 	});
 });
 
