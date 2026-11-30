@@ -56,8 +56,13 @@ export function shouldRefreshProactively(
 		return false;
 	}
 
-	// Clamp buffer to minimum
-	const safeBufferMs = Math.max(MIN_PROACTIVE_BUFFER_MS, bufferMs);
+	// Non-finite configuration must not disable the guard or force a refresh
+	// on every account forever: fall back to the documented default, then
+	// clamp finite values to the minimum useful buffer.
+	const finiteBufferMs = Number.isFinite(bufferMs)
+		? bufferMs
+		: DEFAULT_PROACTIVE_BUFFER_MS;
+	const safeBufferMs = Math.max(MIN_PROACTIVE_BUFFER_MS, finiteBufferMs);
 
 	// Check if token expires within buffer window
 	const now = Date.now();

@@ -310,14 +310,14 @@ describe("clock audit", () => {
 			expect(shouldRefreshProactively(makeAccount({ access: undefined, expires: T0 + 10 ** 12 }))).toBe(true);
 		});
 
-		it("AUDIT BUG: NaN/Infinity proactive buffer is not finite-guarded (proactive-refresh.ts:60-67)", () => {
-			const account = makeAccount({ expires: T0 + 60_000 });
-			// NaN buffer -> threshold NaN -> now >= NaN is false -> never proactive.
-			expect(shouldRefreshProactively(account, Number.NaN)).toBe(false);
-			// +Inf buffer -> threshold -Inf -> proactive on every call.
-			expect(shouldRefreshProactively(account, Number.POSITIVE_INFINITY)).toBe(true);
-			// -Inf -> Math.max(MIN, -Inf) = MIN -> behaves as the minimum buffer.
-			expect(shouldRefreshProactively(makeAccount({ expires: T0 + MIN_PROACTIVE_BUFFER_MS }), Number.NEGATIVE_INFINITY)).toBe(true);
+		it("FIXED: NaN/Infinity proactive buffer falls back to the documented default", () => {
+			const outsideDefault = makeAccount({ expires: T0 + 60_000 + 5 * 60_000 });
+			expect(shouldRefreshProactively(outsideDefault, Number.NaN)).toBe(false);
+			expect(shouldRefreshProactively(outsideDefault, Number.POSITIVE_INFINITY)).toBe(false);
+			expect(shouldRefreshProactively(outsideDefault, Number.NEGATIVE_INFINITY)).toBe(false);
+			const insideDefault = makeAccount({ expires: T0 + 4 * 60_000 });
+			expect(shouldRefreshProactively(insideDefault, Number.NaN)).toBe(true);
+			expect(shouldRefreshProactively(insideDefault, Number.POSITIVE_INFINITY)).toBe(true);
 		});
 
 		it("AUDIT QUIRK: getTimeUntilExpiry propagates NaN for non-finite expires (proactive-refresh.ts:76-81)", () => {
@@ -936,13 +936,17 @@ describe("clock audit", () => {
 			expect(result.acquired).toBe(true);
 		});
 
-		it("AUDIT BUG: foreign-host lock with future lastActive is never stale — blocks takeover indefinitely (worktree-lock.ts:233-236)", async () => {
-			// A lock file synced from a host with a fast clock (or corrupted to a
-			// future stamp) yields a negative age, which never exceeds the 1h
-			// stale threshold. Cross-host there is no PID probe to rescue the
-			// check, so the lock reports held until wall clock overtakes the
-			// bogus stamp — for a year-2027 stamp, effectively forever.
+		it("FIXED: foreign-host lock far in the future is reclaimed as corrupt", async () => {
+			// Ordinary cross-host skew and local rollback stay conservative, but
+			// a stamp days ahead cannot be a trustworthy heartbeat; without that
+			// bound it would report live until wall clock caught up.
 			await writeForeignLock(new Date(T0 + 365 * 86_400_000));
+			const result = await acquireOrDetectLock(storagePath);
+			expect(result.acquired).toBe(true);
+		});
+
+		it("PROVEN: foreign-host lock within the future-skew tolerance remains live", async () => {
+			await writeForeignLock(new Date(T0 + 30 * 60_000));
 			const result = await acquireOrDetectLock(storagePath);
 			expect(result.acquired).toBe(false);
 		});

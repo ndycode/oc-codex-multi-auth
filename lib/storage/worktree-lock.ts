@@ -48,6 +48,17 @@ const log = createLogger("storage.worktree-lock");
 export const STALE_THRESHOLD_MS = 60 * 60 * 1000;
 
 /**
+ * Maximum forward clock skew tolerated in a foreign heartbeat. Cross-host
+ * clocks are never perfectly synchronized, but a stamp farther ahead than
+ * normal clock error cannot be trusted to represent a live owner: left
+ * unhandled it would remain "live" until wall clock caught up, potentially
+ * for years. Keep the tolerance deliberately wide (one day) because a
+ * rollback of the local clock is otherwise indistinguishable from a foreign
+ * fast clock, and this lock is intentionally conservative.
+ */
+export const FUTURE_LOCK_TOLERANCE_MS = 24 * 60 * 60 * 1000;
+
+/**
  * Persisted lock-file payload. Written as pretty-printed JSON so a human
  * inspecting the file can immediately tell which worktree holds the lock.
  */
@@ -231,18 +242,23 @@ export async function acquireOrDetectLock(
 	// dead session that never released its lock. Timestamp age is the
 	// authoritative abandonment signal.
 	const lastActiveMs = Date.parse(existing.lastActive);
-	if (
-		Number.isFinite(lastActiveMs) &&
-		Date.now() - lastActiveMs > STALE_THRESHOLD_MS
-	) {
-		log.info("Replacing stale worktree lock", {
-			staleCwd: existing.cwd,
-			stalePid: existing.pid,
-			staleHost: existing.hostname,
-			ageMs: Date.now() - lastActiveMs,
-		});
-		await writeOurLock(lockFile);
-		return { acquired: true };
+	if (Number.isFinite(lastActiveMs)) {
+		const ageMs = Date.now() - lastActiveMs;
+		const futureByMs = -ageMs;
+		if (
+			ageMs > STALE_THRESHOLD_MS ||
+			futureByMs > FUTURE_LOCK_TOLERANCE_MS
+		) {
+			log.info("Replacing stale worktree lock", {
+				staleCwd: existing.cwd,
+				stalePid: existing.pid,
+				staleHost: existing.hostname,
+				ageMs,
+				...(futureByMs > 0 ? { futureByMs } : {}),
+			});
+			await writeOurLock(lockFile);
+			return { acquired: true };
+		}
 	}
 
 	// Non-stale foreign lock. If the owner pid is gone (same host), the
