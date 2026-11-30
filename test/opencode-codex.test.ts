@@ -398,6 +398,33 @@ describe("opencode-codex", () => {
       vi.mocked(readFile).mockReset();
     });
 
+    it("shares a pending disk read across concurrent offline callers", async () => {
+      const { getOpenCodeCodexPrompt } = await import("../lib/prompts/opencode-codex.js");
+
+      const diskContent = padPrompt("Concurrent cached fallback");
+      const resolvers: Array<(value: string) => void> = [];
+      vi.mocked(readFile).mockImplementation(
+        () => new Promise<string>((resolve) => resolvers.push(resolve)),
+      );
+      mockFetch.mockRejectedValue(new Error("Network error"));
+
+      const first = getOpenCodeCodexPrompt();
+      const second = getOpenCodeCodexPrompt();
+      expect(readFile).toHaveBeenCalledTimes(2);
+
+      resolvers[0]?.(diskContent);
+      resolvers[1]?.(JSON.stringify({
+        etag: gitBlobEtag(diskContent),
+        lastChecked: Date.now() - 20 * 60 * 1000,
+      }));
+
+      await expect(Promise.all([first, second])).resolves.toEqual([
+        expect.stringContaining("Concurrent cached fallback"),
+        expect.stringContaining("Concurrent cached fallback"),
+      ]);
+      expect(readFile).toHaveBeenCalledTimes(2);
+    });
+
     it("throws when no cache and fetch fails", async () => {
       const { getOpenCodeCodexPrompt } = await import("../lib/prompts/opencode-codex.js");
 

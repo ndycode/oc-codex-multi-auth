@@ -228,11 +228,11 @@ function resolvePromptSources(): string[] {
 const DISK_READ_CACHE_MS = 60_000;
 
 function readDiskCache(): Promise<CacheSnapshot | null> {
+	if (diskCacheReadPromise) return diskCacheReadPromise;
 	const now = Date.now();
 	if (diskCacheReadAt !== 0 && now - diskCacheReadAt < DISK_READ_CACHE_MS) {
 		return Promise.resolve(diskCacheSnapshot);
 	}
-	if (diskCacheReadPromise) return diskCacheReadPromise;
 
 	diskCacheReadAt = now;
 	diskCacheReadPromise = (async () => {
