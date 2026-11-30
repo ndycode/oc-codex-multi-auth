@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { convertSseToJson } from "../lib/request/response-handler.js";
 
 vi.mock("@opencode-ai/plugin/tool", () => {
 	const makeSchema = () => ({
@@ -18,11 +19,20 @@ vi.mock("@opencode-ai/plugin/tool", () => {
 	return { tool };
 });
 
+const transformState = vi.hoisted(() => ({
+	requestedCyberAccessProgram: undefined as string | undefined,
+}));
+const accountState = vi.hoisted(() => ({ refunds: 0 }));
+
 vi.mock("../lib/request/fetch-helpers.js", () => ({
 	applyServiceTier: () => undefined,
 	extractRequestUrl: (input: any) => (typeof input === "string" ? input : String(input)),
 	rewriteUrlForCodex: (url: string) => url,
-	transformRequestForCodex: async (init: any) => ({ updatedInit: init, body: { model: "gpt-5.1" } }),
+	transformRequestForCodex: async (init: any) => ({
+		updatedInit: init,
+		body: { model: transformState.requestedCyberAccessProgram ? "gpt-6-sol" : "gpt-5.1" },
+		requestedCyberAccessProgram: transformState.requestedCyberAccessProgram,
+	}),
 	shouldRefreshToken: () => false,
 	refreshAndUpdateToken: async (auth: any) => auth,
 	createCodexHeaders: () => new Headers(),
@@ -41,6 +51,7 @@ vi.mock("../lib/request/fetch-helpers.js", () => ({
 			) {
 				return { response, errorBody: body, retryAsServerError: true };
 			}
+			if (transformState.requestedCyberAccessProgram) return { response, errorBody: body };
 		} catch {
 			// Non-JSON responses are irrelevant to this focused retry regression.
 		}
@@ -68,7 +79,22 @@ vi.mock("../lib/request/fetch-helpers.js", () => ({
 		message: undefined,
 	}),
 	shouldFallbackToGpt52OnUnsupportedGpt53: () => false,
-	handleSuccessResponse: async (response: Response) => response,
+	handleSuccessResponse: async (response: Response) => {
+		if (!response.headers.get("content-type")?.includes("text/event-stream")) return response;
+		const text = await response.text();
+		if (!text.includes('"type":"error"')) {
+			return new Response(text, {
+				status: response.status,
+				statusText: response.statusText,
+				headers: response.headers,
+			});
+		}
+		return convertSseToJson(new Response(text, {
+			status: response.status,
+			statusText: response.statusText,
+			headers: response.headers,
+		}), response.headers);
+	},
 }));
 
 vi.mock("../lib/request/request-transformer.js", () => ({
@@ -162,7 +188,9 @@ vi.mock("../lib/accounts.js", () => {
 
 		consumeToken() { return true; }
 
-		refundToken() {}
+		refundToken() {
+			accountState.refunds += 1;
+		}
 
 		markSwitched() {}
 
@@ -251,12 +279,14 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 		process.env.CODEX_AUTH_AUTO_PROTECT_CREDITS = "0";
 		process.env.CODEX_AUTH_QUOTA_NOTIFICATIONS = "0";
 
+		accountState.refunds = 0;
 		vi.useFakeTimers();
 		originalFetch = globalThis.fetch;
 		globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as any;
 	});
 
 	afterEach(() => {
+		transformState.requestedCyberAccessProgram = undefined;
 		delete process.env.CODEX_AUTH_AUTO_PROTECT_CREDITS;
 		delete process.env.CODEX_AUTH_QUOTA_NOTIFICATIONS;
 		vi.useRealTimers();
@@ -545,5 +575,215 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 		// rather than bubbling the 401 straight back (issue #171).
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 		expect(response.status).toBe(200);
+	});
+	describe("Daybreak access program", () => {
+		const sse = (program: string | null) =>
+			new Response(
+				`data: ${JSON.stringify({ type: "response.created", response: { model: "gpt-6-sol", access_programs: program ? { cyber: program } : null } })}\n\n` +
+					`data: ${JSON.stringify({ type: "response.completed", response: { model: "gpt-6-sol" } })}\n\n`,
+				{ status: 200, headers: { "content-type": "text/event-stream" } },
+			);
+
+		const loadFetcher = async () => {
+			const { OpenAIAuthPlugin } = await import("../index.js");
+			const client = { tui: { showToast: vi.fn() }, auth: { set: vi.fn() } };
+			const plugin = await OpenAIAuthPlugin({ client } as unknown as Parameters<typeof OpenAIAuthPlugin>[0]);
+			if (!plugin.auth || !("loader" in plugin.auth) || !plugin.auth.loader) throw new Error("Missing auth loader");
+			const sdk = await plugin.auth.loader(async () => ({
+				type: "oauth" as const,
+				access: "a",
+				refresh: "r",
+				expires: Date.now() + 60_000,
+			}), { options: {}, models: {} } as Parameters<typeof plugin.auth.loader>[1]);
+			return sdk as { fetch: (url: string, init: RequestInit) => Promise<Response> };
+		};
+
+		it("moves to the next account when the backend silently downgrades to standard", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock.mockResolvedValueOnce(sse("standard")).mockResolvedValueOnce(sse("daybreak_blue"));
+
+			const fetchPromise = sdk.fetch("https://example.com", {});
+			await vi.runAllTimersAsync();
+			const response = await fetchPromise;
+
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(response.status).toBe(200);
+			const text = await response.text();
+			expect(text).toContain('"cyber":"daybreak_blue"');
+		});
+
+		it("fails with access_program_not_enabled when no account serves the program", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock.mockImplementation(async () => sse("standard"));
+
+			const fetchPromise = sdk.fetch("https://example.com", {});
+			await vi.runAllTimersAsync();
+			const response = await fetchPromise;
+
+			expect(response.status).toBe(403);
+			const body = await response.json();
+			expect(body.error.code).toBe("access_program_not_enabled");
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+		});
+
+		it("rotates when the first response disconnects before verification", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock
+				.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.error(new Error("socket reset"));
+					},
+				}), { status: 200, headers: { "content-type": "text/event-stream" } }))
+				.mockResolvedValueOnce(sse("daybreak_blue"));
+
+			const fetchPromise = sdk.fetch("https://example.com", {});
+			await vi.runAllTimersAsync();
+			const response = await fetchPromise;
+
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(response.status).toBe(200);
+		});
+
+		it("detects a plain-JSON downgrade instead of forwarding it", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock
+				.mockResolvedValueOnce(new Response(JSON.stringify({
+					model: "gpt-6-sol",
+					access_programs: { cyber: "standard" },
+				}), { status: 200, headers: { "content-type": "application/json" } }))
+				.mockResolvedValueOnce(sse("daybreak_blue"));
+
+			const fetchPromise = sdk.fetch("https://example.com", {});
+			await vi.runAllTimersAsync();
+			const response = await fetchPromise;
+
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(response.status).toBe(200);
+		});
+
+		it("preserves a terminal stream error instead of treating it as unverifiable", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock.mockImplementation(async () => new Response(
+				'data: {"type":"error","error":{"message":"contract error","code":"test_code"}}\n\n',
+				{ status: 200, headers: { "content-type": "text/event-stream" } },
+			));
+
+			const fetchPromise = sdk.fetch("https://example.com", {});
+			await vi.runAllTimersAsync();
+			const response = await fetchPromise;
+
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(response.status).toBe(502);
+			const body = await response.json();
+			expect(body.error).toMatchObject({ message: "contract error", code: "test_code" });
+		});
+
+		it("rotates a retryable terminal server error to the next account", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock
+				.mockResolvedValueOnce(new Response(
+					'data: {"type":"error","error":{"message":"overloaded","type":"server_error","code":"server_error"}}\n\n',
+					{ status: 200, headers: { "content-type": "text/event-stream" } },
+				))
+				.mockResolvedValueOnce(sse("daybreak_blue"));
+
+			const fetchPromise = sdk.fetch("https://example.com", {});
+			await vi.runAllTimersAsync();
+			const response = await fetchPromise;
+
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(response.status).toBe(200);
+		});
+
+		it("preserves a flat upstream overload error when retries exhaust accounts", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock.mockImplementation(async () => new Response(
+				'data: {"type":"error","code":"server_is_overloaded","message":"upstream overloaded"}\n\n',
+				{ status: 200, headers: { "content-type": "text/event-stream" } },
+			));
+
+			const fetchPromise = sdk.fetch("https://example.com", {});
+			await vi.runAllTimersAsync();
+			const response = await fetchPromise;
+
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(response.status).toBe(502);
+			const body = await response.json();
+			expect(body.error).toMatchObject({ code: "server_is_overloaded", message: "upstream overloaded" });
+		});
+
+		it("refunds the local request token when the caller aborts during verification", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock.mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
+				start() {
+					// Never emits: the caller aborts while the first-event peek is pending.
+				},
+			}), { status: 200, headers: { "content-type": "text/event-stream" } }));
+
+			const controller = new AbortController();
+			const fetchPromise = sdk.fetch("https://example.com", { signal: controller.signal });
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			controller.abort();
+			await expect(fetchPromise).rejects.toMatchObject({ name: "AbortError" });
+			expect(accountState.refunds).toBe(1);
+		});
+
+		it("returns a model-level Daybreak refusal without trying other accounts", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock.mockImplementation(async () => new Response(
+				JSON.stringify({ detail: "Daybreak isn't available for this model. Turn off Daybreak or choose another model." }),
+				{ status: 403, headers: { "content-type": "application/json" } },
+			));
+
+			const fetchPromise = sdk.fetch("https://example.com", {});
+			await vi.runAllTimersAsync();
+			const response = await fetchPromise;
+
+			expect(response.status).toBe(403);
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+		});
+
+		it("forwards a matching Daybreak response unchanged", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock.mockResolvedValueOnce(sse("daybreak_blue"));
+
+			const fetchPromise = sdk.fetch("https://example.com", {});
+			await vi.runAllTimersAsync();
+			const response = await fetchPromise;
+
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(await response.text()).toContain("response.completed");
+		});
 	});
 });
