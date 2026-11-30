@@ -1071,6 +1071,34 @@ describe('Fetch Helpers Module', () => {
 			}
 		});
 
+		it('does not treat inherited object property names as auto-fallback entries', () => {
+			const unsupportedBody = {
+				error: {
+					code: 'model_not_supported_with_chatgpt_account',
+					message: "The 'toString' model is not supported when using Codex with a ChatGPT account.",
+				},
+			};
+			const strictFallback = resolveUnsupportedCodexFallbackModel({
+				requestedModel: 'toString',
+				errorBody: unsupportedBody,
+				attemptedModels: ['toString'],
+				customChain: { toString: ['gpt-6-luna'] },
+				fallbackOnUnsupportedCodexModel: false,
+				fallbackToGpt52OnUnsupportedGpt53: true,
+			});
+			expect(strictFallback).toBeUndefined();
+
+			const policyFallback = resolveUnsupportedCodexFallbackModel({
+				requestedModel: 'toString',
+				errorBody: unsupportedBody,
+				attemptedModels: ['toString'],
+				customChain: { toString: ['gpt-6-luna'] },
+				fallbackOnUnsupportedCodexModel: true,
+				fallbackToGpt52OnUnsupportedGpt53: true,
+			});
+			expect(policyFallback).toBe('gpt-6-luna');
+		});
+
 		it('keeps manual gpt-5.4-pro strict when fallback policy is disabled', () => {
 			const fallback = resolveUnsupportedCodexFallbackModel({
 				requestedModel: 'gpt-5.4-pro',
@@ -1790,6 +1818,21 @@ describe('Fetch Helpers Module', () => {
 	});
 
 		describe('transformRequestForCodex', () => {
+			it('preserves an unknown backend selector in the serialized native request', async () => {
+				const { transformRequestForCodex } = await import('../lib/request/fetch-helpers.js');
+				const result = await transformRequestForCodex(
+					{ body: JSON.stringify({ model: 'openai/Gpt-6.3-Unreleased-fast-high', input: [] }) },
+					'https://example.com',
+					{ global: {}, models: {} },
+					true,
+					undefined,
+					{ requestTransformMode: 'native' },
+				);
+				const serialized = result?.updatedInit.body;
+				expect(typeof serialized === 'string' ? JSON.parse(serialized) : serialized)
+					.toMatchObject({ model: 'Gpt-6.3-Unreleased-fast-high' });
+			});
+
 			it('normalizes the model in native mode without loading codex instructions', async () => {
 				const { transformRequestForCodex } = await import('../lib/request/fetch-helpers.js');
 				const getInstructionsSpy = vi.spyOn(codexPrompts, 'getCodexInstructions');
@@ -2718,6 +2761,27 @@ describe("fallback chain walker", () => {
 			attemptedModels: ["gpt-5.6-terra", "gpt-5.5", "gpt-6-luna", "gpt-5.6-luna"],
 		});
 		expect(allBlocked).toBeUndefined();
+	});
+
+	it("keeps custom rows for unknown selectors distinct by effort-like suffix", () => {
+		const customChain = {
+			"gpt-5-unreleased": ["gpt-6-sol"],
+			"gpt-5-unreleased-high": ["gpt-6-luna"],
+		};
+
+		expect(pickFallbackChainTarget({
+			currentModel: "gpt-5-unreleased",
+			customChain,
+		})).toBe("gpt-6-sol");
+		expect(pickFallbackChainTarget({
+			currentModel: "gpt-5-unreleased-high",
+			customChain,
+		})).toBe("gpt-6-luna");
+		expect(pickFallbackChainTarget({
+			currentModel: "gpt-5-unreleased-high",
+			attemptedModels: ["gpt-5-unreleased-high", "gpt-6-luna"],
+			customChain,
+		})).toBeUndefined();
 	});
 
 	it("cyclic custom chain terminates and never repeats a model", () => {

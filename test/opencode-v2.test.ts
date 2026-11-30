@@ -154,6 +154,14 @@ describe("V2 compatibility adapter", () => {
 		expect(event).toHaveBeenCalledWith(expect.objectContaining({ event: expect.objectContaining({ type: "server.instance.disposed" }) }));
 	});
 
+	it("reroutes mixed-case unknown GPT chat selectors through the shared runtime", async () => {
+		const h = host();
+		h.model.modelID = Model.ID.make("Gpt-6.3-Unreleased-high");
+		const cleanup = await setupV2(h.context, mocks.runtime);
+		expect(h.model.package).toMatch(/^aisdk:file:.*opencode-v2-provider\.(ts|js)$/);
+		await cleanup();
+	});
+
 	it("leaves API-key-only OpenAI routing alone", async () => {
 		mocks.loadAccounts.mockResolvedValue(null);
 		const h = host();

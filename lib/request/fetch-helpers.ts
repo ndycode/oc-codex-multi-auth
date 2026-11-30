@@ -28,10 +28,7 @@ import {
 	resolveServiceTierForModel,
 } from "./helpers/codex-catalog.js";
 import {
-	DAYBREAK_BLUE_MODEL_ID,
-	DAYBREAK_RED_MODEL_ID,
 	GPT_55_MODEL_ID,
-	GPT_56_CYBER_MODEL_ID,
 	GPT_56_LUNA_MODEL_ID,
 	GPT_56_SOL_MODEL_ID,
 	GPT_56_TERRA_MODEL_ID,
@@ -43,6 +40,7 @@ import {
 	GPT_62_SOL_MODEL_ID,
 } from "./helpers/model-map.js";
 import { stripEffortSuffix } from "./helpers/effort-suffix.js";
+import { canonicalizeFallbackModelKey } from "./helpers/fallback-model-key.js";
 import {
 	RESPONSES_LITE_HEADER,
 	RESPONSES_LITE_HEADER_VALUE,
@@ -301,6 +299,12 @@ const DEFAULT_AUTO_FALLBACK_ENTRY_OPT_OUT_ENV: Record<string, string> = {
 	[GPT_62_SOL_MODEL_ID]: "CODEX_AUTH_DISABLE_GPT6_AUTO_FALLBACK",
 };
 
+function getDefaultAutoFallbackOptOutEnv(model: string): string | undefined {
+	return Object.hasOwn(DEFAULT_AUTO_FALLBACK_ENTRY_OPT_OUT_ENV, model)
+		? DEFAULT_AUTO_FALLBACK_ENTRY_OPT_OUT_ENV[model]
+		: undefined;
+}
+
 /**
  * Models the default auto-fallback may keep degrading *from* after it has
  * already hopped off an entry model.
@@ -321,14 +325,14 @@ function resolveAutoFallbackEntryModel(
 	currentModel: string,
 	attempted: Set<string>,
 ): string | undefined {
-	if (DEFAULT_AUTO_FALLBACK_ENTRY_OPT_OUT_ENV[currentModel] !== undefined) {
+	if (getDefaultAutoFallbackOptOutEnv(currentModel) !== undefined) {
 		return currentModel;
 	}
 	if (!DEFAULT_AUTO_FALLBACK_CONTINUATION_MODELS.has(currentModel)) {
 		return undefined;
 	}
 	for (const model of attempted) {
-		if (DEFAULT_AUTO_FALLBACK_ENTRY_OPT_OUT_ENV[model] !== undefined) {
+		if (getDefaultAutoFallbackOptOutEnv(model) !== undefined) {
 			return model;
 		}
 	}
@@ -352,73 +356,7 @@ export interface ResolveUnsupportedCodexFallbackOptions {
 }
 
 function canonicalizeModelName(model: string | undefined): string | undefined {
-	if (!model) return undefined;
-	const trimmed = model.trim().toLowerCase();
-	if (!trimmed) return undefined;
-	const stripped = trimmed.includes("/")
-		? (trimmed.split("/").pop() ?? trimmed)
-		: trimmed;
-	const withoutEffort = stripEffortSuffix(stripped);
-
-	// Keep legacy alias distinctions (for example gpt-5.3-codex-spark vs gpt-5.3-codex)
-	// while collapsing rejected dated GPT-5.5 release aliases onto the public Codex ids.
-	// `gpt-5.5-pro*` also collapses here: GPT-5.5 Pro is ChatGPT-only per the
-	// 2026-04-23 launch, so anything still typed as Pro is treated as a 5.5 request
-	// so the gpt-5.5 -> gpt-5.4 fallback chain can rescue it.
-	if (
-		withoutEffort === "gpt-5.5" ||
-		withoutEffort === "gpt-5.5-20260423" ||
-		withoutEffort === "gpt-5.5-fast" ||
-		withoutEffort === "gpt-5.5-pro" ||
-		withoutEffort === "gpt-5.5-pro-20260423"
-	) {
-		return GPT_55_MODEL_ID;
-	}
-
-	// Bare `gpt-5.6` is the Sol flagship alias (see MODEL_MAP). The request path
-	// normalizes it before dispatch, but direct helper callers and custom chains
-	// keyed as `gpt-5.6` need the same collapse for chain lookups to work.
-	if (withoutEffort === "gpt-5.6") {
-		return GPT_56_SOL_MODEL_ID;
-	}
-
-	// Same collapse for the GPT-6 aliases: bare `gpt-6`, and `gpt-6-astra-pro`,
-	// which is not a Codex-routable id and rides the base tier's chain.
-	if (
-		withoutEffort === "gpt-6" ||
-		withoutEffort === "gpt-6-astra-pro"
-	) {
-		return GPT_6_ASTRA_MODEL_ID;
-	}
-
-	// Bare `gpt-6.1` collapses onto Sol (Terra has its own id), so a custom
-	// chain or attempted list keyed that way resolves to the same node.
-	if (withoutEffort === "gpt-6.1") {
-		return GPT_61_SOL_MODEL_ID;
-	}
-
-	// Bare `gpt-6.2` is the plugin's Sol convenience alias. The official API
-	// ids are the explicit `-astra` and `-sol` forms.
-	if (withoutEffort === "gpt-6.2") {
-		return GPT_62_SOL_MODEL_ID;
-	}
-
-	// Daybreak short forms collapse onto the catalog's `-latest` slugs so a
-	// custom chain keyed either way resolves to the same node.
-	if (withoutEffort === "gpt-daybreak-blue") {
-		return DAYBREAK_BLUE_MODEL_ID;
-	}
-	if (withoutEffort === "gpt-daybreak-red") {
-		return DAYBREAK_RED_MODEL_ID;
-	}
-
-	// `gpt-5.6-cyber` must not fall into the bare `gpt-5.6` -> Sol collapse
-	// above; it is its own Daybreak-gated id with no chain of its own.
-	if (withoutEffort === GPT_56_CYBER_MODEL_ID) {
-		return GPT_56_CYBER_MODEL_ID;
-	}
-
-	return withoutEffort;
+	return canonicalizeFallbackModelKey(model);
 }
 
 function normalizeFallbackChain(
@@ -557,7 +495,7 @@ export function isDefaultAutoFallbackModel(
 		attempted,
 	);
 	const optOutEnv = entryModel
-		? DEFAULT_AUTO_FALLBACK_ENTRY_OPT_OUT_ENV[entryModel]
+		? getDefaultAutoFallbackOptOutEnv(entryModel)
 		: undefined;
 	return !!optOutEnv && process.env[optOutEnv] !== "1";
 }
@@ -640,7 +578,7 @@ export function resolveUnsupportedCodexFallbackModel(
 		attempted,
 	);
 	const autoFallbackOptOutEnv = autoFallbackEntryModel
-		? DEFAULT_AUTO_FALLBACK_ENTRY_OPT_OUT_ENV[autoFallbackEntryModel]
+		? getDefaultAutoFallbackOptOutEnv(autoFallbackEntryModel)
 		: undefined;
 	const shouldAutoFallbackForDefaultSelector =
 		!!autoFallbackOptOutEnv && process.env[autoFallbackOptOutEnv] !== "1";

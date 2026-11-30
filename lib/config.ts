@@ -22,7 +22,7 @@ import type {
 	QuotaOverviewOrder,
 	QuotaOverviewResetTimes,
 } from "./quota-overview.js";
-import { stripEffortSuffix } from "./request/helpers/effort-suffix.js";
+import { canonicalizeFallbackModelKey } from "./request/helpers/fallback-model-key.js";
 import {
 	isWindowsLockError,
 	renameWithWindowsRetry,
@@ -1144,14 +1144,8 @@ export function getUnsupportedCodexFallbackChain(
 		return {};
 	}
 
-	const normalizeModel = (value: string): string => {
-		const trimmed = value.trim().toLowerCase();
-		if (!trimmed) return "";
-		const stripped = trimmed.includes("/")
-			? (trimmed.split("/").pop() ?? trimmed)
-			: trimmed;
-		return stripEffortSuffix(stripped);
-	};
+	const normalizeModel = (value: string): string =>
+		canonicalizeFallbackModelKey(value) ?? "";
 
 	// Null-prototype: the keys come from settings.json, which reaches here via
 	// `JSON.parse`, and a parsed `__proto__` key IS a real own property (unlike

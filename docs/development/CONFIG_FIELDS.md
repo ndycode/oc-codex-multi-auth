@@ -106,7 +106,7 @@ logged warning) and keeps the rest of the file.
 | `unsupportedCodexPolicy` | `CODEX_AUTH_UNSUPPORTED_MODEL_POLICY` | `strict` \| `fallback` | `strict` | — | `strict` returns entitlement errors; `fallback` retries down the fallback chain |
 | `fallbackOnUnsupportedCodexModel` | `CODEX_AUTH_FALLBACK_UNSUPPORTED_MODEL` | boolean | `false` | — | legacy spelling of the policy (`true` → `fallback`) |
 | `fallbackToGpt52OnUnsupportedGpt53` | `CODEX_AUTH_FALLBACK_GPT53_TO_GPT52` | boolean | `true` | — | keeps the `gpt-5.3-codex → gpt-5.2-codex` edge in fallback mode; `false` skips only that edge |
-| `unsupportedCodexFallbackChain` | (file only) | record: model → model array | `{}` | values non-empty strings | per-model fallback-chain override; keys and targets normalize to canonical ids |
+| `unsupportedCodexFallbackChain` | (file only) | record: model → model array | `{}` | values non-empty strings | per-model fallback-chain override; known aliases normalize to canonical ids, while unknown backend slugs keep effort-looking suffixes distinct |
 
 `unsupportedCodexPolicy` precedence: `CODEX_AUTH_UNSUPPORTED_MODEL_POLICY` >
 config `unsupportedCodexPolicy` > `CODEX_AUTH_FALLBACK_UNSUPPORTED_MODEL` >

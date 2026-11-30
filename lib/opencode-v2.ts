@@ -39,7 +39,7 @@ function modelType(model: object): string {
 
 /** Only model families handled by the shared Codex chat runtime. Never infer type from output modalities. */
 function isCodexChat(model: { modelID: unknown }): boolean {
-	return modelType(model) === "chat" && /^(?:gpt-(?:5(?:[.-]|$)|6(?:[.-]|$)|daybreak-)|codex(?:-|$))/.test(String(model.modelID));
+	return modelType(model) === "chat" && /^(?:gpt-(?:5(?:[.-]|$)|6(?:[.-]|$)|daybreak-)|codex(?:-|$))/i.test(String(model.modelID));
 }
 
 /** Token-sharing and third-party OAuth have their own contracts; OAuth alone is not a Codex grant. */
