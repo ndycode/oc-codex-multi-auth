@@ -17,13 +17,10 @@ import { DEFAULT_UNSUPPORTED_CODEX_FALLBACK_CHAIN } from "../lib/request/fetch-h
 import { getReasoningConfig } from "../lib/request/request-transformer.js";
 import { CODEX_BASE_URL } from "../lib/constants.js";
 
+// A real `Response` so `ok`, headers and body semantics match production
+// instead of a hand-rolled object behind a type assertion.
 function fakeResponse(status: number, bodyText = ""): Response {
-	return {
-		ok: status >= 200 && status < 300,
-		status,
-		body: { cancel: vi.fn(async () => undefined) },
-		text: vi.fn(async () => bodyText),
-	} as unknown as Response;
+	return new Response(bodyText, { status });
 }
 
 const PARAMS = {
@@ -204,6 +201,13 @@ describe("warmAccountWindow (#182)", () => {
 		const encoder = new TextEncoder();
 		const remaining = [...chunks];
 		const stream = new ReadableStream<Uint8Array>({
+			// HWM 0 keeps the producer in lockstep with the consumer (at most
+			// one chunk ahead, and only after the previous chunk is consumed),
+			// so the pull count below measures how far the drain actually
+			// read. A cancelled stream stops pulling, so a drain that bails
+			// early lands at a strictly lower count: consumption, not mere
+			// prefetch, is what the assertions below pin.
+			highWaterMark: 0,
 			pull(controller) {
 				pulls += 1;
 				const next = remaining.shift();
@@ -212,7 +216,7 @@ describe("warmAccountWindow (#182)", () => {
 			},
 		});
 		return {
-			response: { ok: true, status: 200, body: stream } as unknown as Response,
+			response: new Response(stream, { status: 200 }),
 			pulls: () => pulls,
 		};
 	}
@@ -225,9 +229,54 @@ describe("warmAccountWindow (#182)", () => {
 		const fetchImpl = vi.fn(async () => response);
 		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
 		expect(result.status).toBe("opened");
-		// One pull = the old never-read-body behavior; the terminal event must
-		// have been actually read before calling this opened.
-		expect(pulls()).toBeGreaterThanOrEqual(2);
+		// The pre-fix behavior (cancel on the first byte, or read once and
+		// cancel) leaves at most 2 pulls — the cancel stops the pump before a
+		// third can start. The count can only reach 3 once the TERMINAL chunk
+		// has been consumed and the queue drained once past it, so >= 3 is the
+		// consumption proof the reviewer asked for: it cannot be satisfied by
+		// a terminal chunk merely sitting prefetched in the stream's queue.
+		expect(pulls()).toBeGreaterThanOrEqual(3);
+	});
+
+	it("does not treat a non-terminal event that merely contains the sentinel text as terminal", async () => {
+		const { response, pulls } = terminalSseResponse([
+			`data: ${JSON.stringify({ type: "response.created", response: { status: "in_progress" } })}\n\n`,
+			// The model's own output happens to contain the literal sentinel:
+			// it is generated TEXT inside a delta event, not the sentinel, so
+			// the drain must keep reading past it.
+			`data: ${JSON.stringify({ type: "response.output_text.delta", delta: "[DONE]" })}\n\n`,
+			`data: ${JSON.stringify({ type: "response.completed", response: { status: "completed" } })}\n\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+		// Stopping at the delta (the old substring behavior) cancels after at
+		// most 2 pulls. Only a drain that consumed the real terminal frame in
+		// chunk 3 and drained the queue once past it reaches 4 — so >= 4
+		// proves the sentinel text inside a delta cannot stop the drain.
+		expect(pulls()).toBeGreaterThanOrEqual(4);
+	});
+
+	it("stops on a terminal frame that is split across two transport chunks", async () => {
+		const completed = JSON.stringify({ type: "response.completed", response: { status: "completed" } });
+		const splitAt = "response.complet";
+		const { response, pulls } = terminalSseResponse([
+			`data: ${JSON.stringify({ type: "response.created", response: { status: "in_progress" } })}\n\n`,
+			`data: ${completed.slice(0, completed.indexOf(splitAt) + splitAt.length)}`,
+			`${completed.slice(completed.indexOf(splitAt) + splitAt.length)}\n\n`,
+			// Heartbeat that would still arrive if the split terminal frame were
+			// missed (e.g. a parser that only inspects whole chunks).
+			`data: ${JSON.stringify({ type: "response.in_progress", response: { status: "in_progress" } })}\n\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+		// Exactly 4: consuming the terminal frame (completed only across
+		// chunks 2-3) drains the queue once, for the trailing pull. A parser
+		// that does not retain the incomplete frame misses the terminal event,
+		// reads on to the heartbeat and reaches 5 — so this pins the
+		// frame-retention behavior precisely.
+		expect(pulls()).toBe(4);
 	});
 
 	it("treats a stream that closes without a terminal event as opened", async () => {
@@ -245,9 +294,7 @@ describe("warmAccountWindow (#182)", () => {
 				controller.error(new Error("ECONNRESET"));
 			},
 		});
-		const fetchImpl = vi.fn(
-			async () => ({ ok: true, status: 200, body: stream }) as unknown as Response,
-		);
+		const fetchImpl = vi.fn(async () => new Response(stream, { status: 200 }));
 		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
 		expect(result.status).toBe("opened");
 	});

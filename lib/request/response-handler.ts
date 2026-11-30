@@ -5,7 +5,7 @@ import type { SSEEventData } from "../types.js";
 
 const log = createLogger("response-handler");
 
-const MAX_SSE_SIZE = 10 * 1024 * 1024; // 10MB limit to prevent memory exhaustion
+export const MAX_SSE_SIZE = 10 * 1024 * 1024; // 10MB limit to prevent memory exhaustion
 const DEFAULT_STREAM_STALL_TIMEOUT_MS = 45_000;
 /**
  * Overall post-headers deadline for a non-streaming SSE conversion.

@@ -22,7 +22,7 @@ import {
 	DEFAULT_UNSUPPORTED_CODEX_FALLBACK_CHAIN,
 } from "../request/fetch-helpers.js";
 import { getReasoningConfig } from "../request/request-transformer.js";
-import { readBoundedResponseText } from "../request/response-handler.js";
+import { MAX_SSE_SIZE, readBoundedResponseText } from "../request/response-handler.js";
 import { shapeBodyForModel } from "../request/helpers/responses-lite.js";
 import { GPT_6_LUNA_MODEL_ID } from "../request/helpers/model-map.js";
 import { sanitizeCodexApiErrorMessage } from "../codex-usage.js";
@@ -89,13 +89,28 @@ function getWarmMaxModelAttempts(): number {
 const WARM_TIMEOUT_MS = 15_000;
 
 /**
- * `"type"` values that mark a Responses-API SSE stream as terminal, plus the
- * chunked-transfer end marker. Once the server emits one of these it has
- * finished generating the response, so its usage has been finalized: reading
- * past this point buys nothing for a warm ping.
+ * `"type"` values that mark a Responses-API SSE stream as terminal. Together
+ * with the bare `[DONE]` data payload (OpenAI's stream sentinel for
+ * `/v1/responses`), once the server emits one of these it has finished
+ * generating the response, so its usage has been finalized: reading past this
+ * point buys nothing for a warm ping.
+ *
+ * These are *event*-level markers, not transport-level ones: the HTTP
+ * chunked-transfer terminator (`0\r\n\r\n`) is consumed by the fetch layer
+ * before any body chunk reaches this code, and SSE frames may be split across
+ * chunks or coalesced into one, so the drain assembles complete frames
+ * (delimited by a blank line) before inspecting them.
  */
-const TERMINAL_SSE_PATTERN =
-  /"type"\s*:\s*"response\.(?:completed|failed|incomplete|error|done)"|\[DONE\]/;
+const TERMINAL_SSE_TYPES: ReadonlySet<string> = new Set([
+	"response.completed",
+	"response.failed",
+	"response.incomplete",
+	"response.error",
+	"response.done",
+]);
+
+/** The bare SSE sentinel — must be the entire data payload, not text inside one. */
+const SSE_DONE_PAYLOAD = "[DONE]";
 
 export interface WarmRequestParams {
 	accountId: string;
@@ -174,6 +189,68 @@ export async function buildWarmRequestBody(model = WARM_MODEL): Promise<RequestB
  * Defensive: a body without `getReader` (test doubles, non-standard runtimes)
  * keeps the historical cancel-only behavior.
  */
+/**
+ * Split decoded SSE payload into complete frames and the trailing incomplete
+ * fragment.
+ *
+ * Transport chunks can split or coalesce frames: a frame may span several
+ * `read()` calls and one chunk may finish several frames. Frames are
+ * delimited by a blank line, so the trailing fragment (text after the last
+ * blank line) is the only state worth carrying across chunks — never the
+ * whole stream history.
+ */
+function splitSseFrames(text: string): { frames: string[]; rest: string } {
+	const frames: string[] = [];
+	let rest = text;
+	for (;;) {
+		const index = rest.indexOf("\n\n");
+		if (index === -1) break;
+		frames.push(rest.slice(0, index));
+		rest = rest.slice(index + 2);
+	}
+	return { frames, rest };
+}
+
+/**
+ * Join a complete frame's `data:` fields — per the SSE spec, multiple `data:`
+ * lines join with a newline and one optional leading space is stripped.
+ * Returns `undefined` when the frame carries no data field at all.
+ */
+function sseFrameData(frame: string): string | undefined {
+	let data: string | undefined;
+	for (const line of frame.split("\n")) {
+		if (!line.startsWith("data:")) continue;
+		const value = line.slice("data:".length).replace(/^ /, "");
+		data = data === undefined ? value : `${data}\n${value}`;
+	}
+	return data;
+}
+
+/**
+ * Decide whether a COMPLETE SSE frame is terminal.
+ *
+ * Deliberately strict: `[DONE]` must be the data payload in full (not literal
+ * text the model happened to emit as output), and a terminal `type` must be
+ * the top-level field of the event's JSON. The previous approach scanned the
+ * raw accumulated bytes with a substring regex, so an ordinary event like
+ * `data: {"type":"response.output_text.delta","delta":"[DONE]"}` stopped the
+ * drain before generation finished — the window never opened while the tool
+ * reported success.
+ */
+function isTerminalSseFrame(frame: string): boolean {
+	const data = sseFrameData(frame);
+	if (data === undefined) return false;
+	const trimmed = data.trim();
+	if (trimmed === SSE_DONE_PAYLOAD) return true;
+	if (!trimmed.startsWith("{")) return false;
+	try {
+		const event = JSON.parse(trimmed) as { type?: unknown };
+		return typeof event.type === "string" && TERMINAL_SSE_TYPES.has(event.type);
+	} catch {
+		return false;
+	}
+}
+
 async function drainWarmStream(
 	response: Response,
 	signal: AbortSignal,
@@ -191,13 +268,33 @@ async function drainWarmStream(
 	}
 	const reader = body.getReader();
 	const decoder = new TextDecoder();
-	let buffer = "";
+	// The only retained state is the last *incomplete* frame: complete frames
+	// are inspected and dropped, so the buffer cannot grow with stream length.
+	let pending = "";
+	let drainedBytes = 0;
 	try {
 		for (;;) {
 			const { done, value } = await reader.read();
 			if (done) break;
-			if (value) buffer += decoder.decode(value, { stream: true });
-			if (TERMINAL_SSE_PATTERN.test(buffer) || signal.aborted) break;
+			if (value) {
+				drainedBytes += value.byteLength;
+				pending += decoder.decode(value, { stream: true });
+				const { frames, rest } = splitSseFrames(pending);
+				pending = rest;
+				let terminal = false;
+				for (const frame of frames) {
+					if (isTerminalSseFrame(frame)) {
+						terminal = true;
+						break;
+					}
+				}
+				if (terminal || signal.aborted) break;
+				// The repo's regular SSE reader bounds accumulation at
+				// MAX_SSE_SIZE; a stream that never emits a recognized terminal
+				// frame is cancelled there too, so retained state and scan work
+				// stay bounded even for hostile upstreams.
+				if (drainedBytes >= MAX_SSE_SIZE) break;
+			}
 		}
 	} catch {
 		// Timeout-abort or transport failure mid-drain: the upstream already
