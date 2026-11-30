@@ -405,8 +405,9 @@ export class AccountManager {
 		family: ModelFamily,
 		model?: string | null,
 		accountIds?: readonly string[],
+		excludedIndices?: ReadonlySet<number>,
 	): number {
-		return this.rotation.getMinWaitTimeForFamily(family, model, accountIds);
+		return this.rotation.getMinWaitTimeForFamily(family, model, accountIds, excludedIndices);
 	}
 
 	// ----- persistence delegations -----

@@ -3072,9 +3072,15 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 						if (cachedAccountManager !== accountManager) return true;
 						const manager = accountManager;
 						if (!manager) return false;
-						return manager.getMinWaitTimeForFamily(modelFamily, model) === 0;
+						return manager.getMinWaitTimeForFamily(
+							modelFamily,
+							model,
+							undefined,
+							daybreakRequested ? daybreakUnsupportedAccountIndices : undefined,
+						) === 0;
 					};
 
+							const daybreakUnsupportedAccountIndices = new Set<number>();
 							let allRateLimitedRetries = 0;
 							let emptyResponseRetries = 0;
 							const attemptedUnsupportedFallbackModels = new Set<string>();
@@ -3274,6 +3280,13 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 						const isKnownUnsupported = (candidate: ManagedAccount): boolean =>
 							unsupportedAccountKeys.has(getAccountDiagnosticsKey(candidate)) ||
 							modelEntitlements.isUnsupported(getCreditsAccountKey(candidate), poolModel);
+						daybreakUnsupportedAccountIndices.clear();
+						if (daybreakRequested) {
+							for (const candidate of accountManager.getAccountsSnapshot()) {
+								if (isKnownUnsupported(candidate)) daybreakUnsupportedAccountIndices.add(candidate.index);
+							}
+						}
+
 						const hasSupportedAlternativeCandidate = (current: ManagedAccount): boolean =>
 							accountManager.getAccountsSnapshot().some((candidate) =>
 								candidate.index !== current.index &&
@@ -4043,6 +4056,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 					lastRetryableTerminalError = null;
 				}
 				unsupportedAccountKeys.add(getAccountDiagnosticsKey(account));
+				daybreakUnsupportedAccountIndices.add(account.index);
 				if (poolModel) modelEntitlements.markUnsupported(getCreditsAccountKey(account), poolModel);
 				accountManager.refundToken(account, modelFamily, model);
 				runtimeMetrics.lastError = `Daybreak ${requestedCyberAccessProgram} is not enabled on account ${account.index + 1}`;
@@ -4577,6 +4591,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 							daybreakAccessDenied = null;
 							await response.body?.cancel().catch(() => undefined);
 							unsupportedAccountKeys.add(getAccountDiagnosticsKey(account));
+							daybreakUnsupportedAccountIndices.add(account.index);
 							if (poolModel) modelEntitlements.markUnsupported(getCreditsAccountKey(account), poolModel);
 							accountManager.refundToken(account, modelFamily, model);
 							runtimeMetrics.lastError = `Account ${account.index + 1} served ${model} as ${served} instead of ${requestedCyberAccessProgram}`;
@@ -4757,6 +4772,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 								modelFamily,
 								model,
 								preferredAccountIds,
+								daybreakRequested ? daybreakUnsupportedAccountIndices : undefined,
 							);
 							const effectiveModel = model ?? requestedModel ?? "requested model";
 							const accountSnapshot = accountManager.getAccountsSnapshot();
@@ -4767,9 +4783,14 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 							);
 							const poolAccountCount = poolAccounts.length;
 							const poolIndices = new Set(poolAccounts.map((account) => account.index));
+							const poolAccountsByIndex = new Map(poolAccounts.map((poolAccount) => [poolAccount.index, poolAccount]));
 							const enabledPoolSelection = accountManager
 								.getSelectionExplainability(modelFamily, model)
-								.filter((entry) => entry.enabled && poolIndices.has(entry.index));
+								.filter((entry) => {
+									const poolAccount = poolAccountsByIndex.get(entry.index);
+									return entry.enabled && poolIndices.has(entry.index) &&
+										(!daybreakRequested || (poolAccount !== undefined && !isKnownUnsupported(poolAccount)));
+								});
 							const poolUpstreamBlocked = enabledPoolSelection.length > 0 && enabledPoolSelection.every(
 								(entry) => entry.rateLimitedUntil !== undefined || entry.quotaExhaustedUntil !== undefined,
 							);
@@ -4854,7 +4875,12 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 							);
 						}
 
-								const waitMs = accountManager.getMinWaitTimeForFamily(modelFamily, model);
+								const waitMs = accountManager.getMinWaitTimeForFamily(
+									modelFamily,
+									model,
+									undefined,
+									daybreakRequested ? daybreakUnsupportedAccountIndices : undefined,
+								);
 								const count = accountManager.getAccountCount();
 								// Every configured account disabled is not a rate limit and
 								// must not render as one — a leftover auth-failure cooldown
@@ -4881,9 +4907,14 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 											!fetchedAccountKeys.has(getAccountDiagnosticsKey(account)),
 									).length;
 
+								const configuredAccountsByIndex = new Map(configuredAccounts.map((configuredAccount) => [configuredAccount.index, configuredAccount]));
 								const enabledSelection = count > 0 ? accountManager
 									.getSelectionExplainability(modelFamily, model)
-									.filter((entry) => entry.enabled) : [];
+									.filter((entry) => {
+										const configuredAccount = configuredAccountsByIndex.get(entry.index);
+										return entry.enabled &&
+											(!daybreakRequested || (configuredAccount !== undefined && !isKnownUnsupported(configuredAccount)));
+									}) : [];
 								const upstreamBlocked = enabledSelection.length > 0 && enabledSelection.every(
 									(entry) => entry.rateLimitedUntil !== undefined || entry.quotaExhaustedUntil !== undefined,
 								);

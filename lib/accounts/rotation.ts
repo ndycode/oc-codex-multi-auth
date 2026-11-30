@@ -564,6 +564,7 @@ export class AccountRotation {
 		family: ModelFamily,
 		model?: string | null,
 		accountIds?: readonly string[],
+		excludedIndices?: ReadonlySet<number>,
 	): number {
 		const now = nowMs();
 		// Pool membership is resolved exactly as selection resolves it, via
@@ -577,6 +578,7 @@ export class AccountRotation {
 		const enabledAccounts = this.state.accounts.filter(
 			(account) =>
 				account.enabled !== false &&
+				!excludedIndices?.has(account.index) &&
 				(pooledKeys === null ||
 					pooledKeys.some((key) => matchesModelPoolAccountKey(account, key))),
 		);
