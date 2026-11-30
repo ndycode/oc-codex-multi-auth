@@ -575,50 +575,62 @@ export class AccountRotation {
 		// through to `return 0` below, so a fully rate-limited pool reported "no
 		// wait" and its caller answered 503 instead of a 429 with a retry hint.
 		const pooledKeys = accountIds?.length ? accountIds : null;
-		const enabledAccounts = this.state.accounts.filter(
-			(account) =>
-				account.enabled !== false &&
-				!excludedIndices?.has(account.index) &&
-				(pooledKeys === null ||
-					pooledKeys.some((key) => matchesModelPoolAccountKey(account, key))),
-		);
-		const available = enabledAccounts.filter((account) =>
-			this.isSelectable(account, family, model),
-		);
-		if (available.length > 0) return 0;
-		if (enabledAccounts.length === 0) return 0;
+		const inPool = (account: ManagedAccount): boolean =>
+			account.enabled !== false &&
+			!excludedIndices?.has(account.index) &&
+			(pooledKeys === null ||
+				pooledKeys.some((key) => matchesModelPoolAccountKey(account, key)));
+
+		// Scan once for availability and only scan again for wait times when the
+		// pool really is exhausted. The old filter/filter/map shape allocated
+		// two account arrays plus a block array and wait entry for every account
+		// on a hot 429 path.
+		let enabledCount = 0;
+		let hasAvailable = false;
+		for (const account of this.state.accounts) {
+			if (!inPool(account)) continue;
+			enabledCount += 1;
+			// isSelectable also performs the same expired-stamp cleanup and
+			// token-refill accounting the old exhaustive filter relied on.
+			if (this.isSelectable(account, family, model)) {
+				hasAvailable = true;
+			}
+		}
+		if (hasAvailable) return 0;
+		if (enabledCount === 0) return 0;
 
 		// Per-account semantics: an account is unavailable until its LAST active
 		// block clears (max over its own blocks), and the pool recovers when the
-		// FIRST account becomes available (min across accounts). Flattening
-		// every block into one list and taking the global min underestimates:
-		// a legacy all-family weekly stamp (6d) plus a newer quota stamp (2h)
-		// on the same account used to promise a 2h wait while the account
-		// stayed blocked for 6 days, sending the wait loop back to sleep in a
-		// cycle until the longer block elapsed.
-		const accountWaits: number[] = [];
+		// FIRST account becomes available (min across accounts).
 		const baseKey = getQuotaKey(family);
 		const modelKey = model ? getQuotaKey(family, model) : null;
 		const tokenQuotaKey = model ? `${family}:${model}` : family;
 		const tokenTracker = getTokenTracker();
+		let minWait = Infinity;
 
-		for (const account of enabledAccounts) {
-			const blocks: number[] = [];
+		for (const account of this.state.accounts) {
+			if (!inPool(account)) continue;
+			let accountWait = 0;
+			let hasBlock = false;
+			const addBlock = (wait: number): void => {
+				hasBlock = true;
+				accountWait = Math.max(accountWait, wait);
+			};
 
 			const baseResetAt = account.rateLimitResetTimes[baseKey];
 			if (typeof baseResetAt === "number") {
-				blocks.push(Math.max(0, baseResetAt - now));
+				addBlock(Math.max(0, baseResetAt - now));
 			}
 
 			if (modelKey) {
 				const modelResetAt = account.rateLimitResetTimes[modelKey];
 				if (typeof modelResetAt === "number") {
-					blocks.push(Math.max(0, modelResetAt - now));
+					addBlock(Math.max(0, modelResetAt - now));
 				}
 			}
 
 			if (typeof account.coolingDownUntil === "number") {
-				blocks.push(Math.max(0, account.coolingDownUntil - now));
+				addBlock(Math.max(0, account.coolingDownUntil - now));
 			}
 
 			// An account whose shared subscription quota is spent is blocked
@@ -628,7 +640,7 @@ export class AccountRotation {
 				typeof account.quotaExhaustedUntil === "number" &&
 				account.quotaExhaustedUntil > now
 			) {
-				blocks.push(account.quotaExhaustedUntil - now);
+				addBlock(account.quotaExhaustedUntil - now);
 			}
 
 			// An account blocked only by a depleted local token bucket becomes
@@ -637,15 +649,13 @@ export class AccountRotation {
 			if (account.enabled !== false) {
 				const tokenWait = tokenTracker.msUntilToken(account.index, tokenQuotaKey);
 				if (tokenWait > 0 && Number.isFinite(tokenWait)) {
-					blocks.push(tokenWait);
+					addBlock(tokenWait);
 				}
 			}
 
-			if (blocks.length > 0) {
-				accountWaits.push(Math.max(...blocks));
-			}
+			if (hasBlock) minWait = Math.min(minWait, accountWait);
 		}
 
-		return accountWaits.length > 0 ? Math.min(...accountWaits) : 0;
+		return Number.isFinite(minWait) ? minWait : 0;
 	}
 }
