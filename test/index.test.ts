@@ -529,6 +529,10 @@ vi.mock("../lib/accounts.js", () => {
 			return this.accounts.length;
 		}
 
+		getAccountAt(index: number) {
+			return this.accounts[index] ?? null;
+		}
+
 		private selectableAccounts(excludedIndices?: ReadonlySet<number>) {
 			return this.accounts.filter(
 				(account) =>
