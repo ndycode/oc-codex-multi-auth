@@ -9,7 +9,7 @@ vi.mock("node:os", async (original) => ({
 	homedir: () => home.path,
 }));
 
-type TuiModule = typeof import("../tui.js");
+type TuiModule = typeof import("../tui-runtime.js");
 
 describe("TUI status configuration reload", () => {
 	let configPath: string;
@@ -29,7 +29,7 @@ describe("TUI status configuration reload", () => {
 		home.path = mkdtempSync(join(tmpdir(), "tui-config-reload-"));
 		mkdirSync(join(home.path, ".opencode"));
 		configPath = join(home.path, ".opencode", "openai-codex-auth-config.json");
-		const tui: TuiModule = await import("../tui.js");
+		const tui: TuiModule = await import("../tui-runtime.js");
 		read = tui.readPromptStatusOptions;
 		same = tui.samePromptStatusOptions;
 	});

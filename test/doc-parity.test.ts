@@ -98,10 +98,12 @@ function normalizeRepoPathReference(rawValue: string): string | null {
 		"SECURITY.md",
 		"eslint.config.js",
 		"index.ts",
+		"index-runtime.ts",
 		"package.json",
 		"package-lock.json",
 		"tsconfig.json",
 		"tui.ts",
+		"tui-runtime.ts",
 		"vitest.config.ts",
 	]);
 	const repoPrefixes = [

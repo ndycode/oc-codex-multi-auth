@@ -23,7 +23,7 @@ export default [
     ],
   },
   {
-    files: ["index.ts", "tui.ts", "lib/**/*.ts"],
+    files: ["index.ts", "index-runtime.ts", "tui.ts", "tui-runtime.ts", "lib/**/*.ts"],
     languageOptions: {
       parser: tsparser,
       parserOptions: {

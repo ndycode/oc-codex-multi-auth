@@ -8,11 +8,13 @@ Maintainer-facing module map and invariants for `oc-codex-multi-auth`. `docs/arc
 
 | Entry | Contract | What it does |
 | --- | --- | --- |
-| `index.ts` | V1 `server` hook + default-export `setup` | OAuth loader, account manager, custom fetch pipeline, tool registry, metrics, recovery toasts. `PluginInput.directory` (fallback `worktree`) binds per-project storage. V2 `setup` dynamically imports `lib/opencode-v2.ts` and calls `setupV2(context, createPluginRuntime)`. |
-| `tui.ts` | V1 `tui` hook + default-export `setup` | Registers the `session_prompt_right` slot and `codex.quota.details` command; `dispose`/`onDispose` lifecycle stops the slot polling a dead api. V2 `setup` delegates to `setupV2Tui`. |
+| `index.ts` | thin V1/V2 entrypoint | Enables Node's compile cache, then lazy-loads `index-runtime.ts` only when the host invokes the V1 `server` hook or V2 `setup`. Keeps plugin module import cheap before host dispatch. |
+| `index-runtime.ts` | shared runtime implementation | OAuth loader, account manager, custom fetch pipeline, tool registry, metrics, recovery toasts. `PluginInput.directory` (fallback `worktree`) binds per-project storage. V2 `setup` dynamically imports `lib/opencode-v2.ts` and calls `setupV2(context, createPluginRuntime)`. |
+| `tui.ts` | thin TUI entrypoint | Enables the compile cache and lazy-loads `tui-runtime.ts` when the host invokes the V1 `tui` hook. V2 `setup` delegates directly to `setupV2Tui`. |
+| `tui-runtime.ts` | TUI implementation | Registers the `session_prompt_right` slot and `codex.quota.details` command; `dispose`/`onDispose` lifecycle stops the slot polling a dead api. |
 | `scripts/install-oc-codex-multi-auth.js` | npm bin | Delegates to `scripts/install-oc-codex-multi-auth-core.js`: config merge, model catalog, TUI enablement, cache cleanup, standalone CLI (`doctor` `status` `list` `limits` `dashboard` `health` `diag` `warm`). |
 
-`createPluginRuntime` in `index.ts` is the shared V1 runtime factory and is deliberately **not** exported — a V1 host invokes every exported plugin-shaped value, so an exported factory would boot a second runtime. V2 receives it through `setup`.
+`createPluginRuntime` lives in `index-runtime.ts` and is exposed there only as the internal `createPluginRuntimeForV2` handoff. It is deliberately **not** exported by public `index.ts` — a V1 host invokes every exported plugin-shaped value, so an exported factory would boot a second runtime. V2 receives it through `setup`.
 
 ---
 
@@ -96,7 +98,7 @@ Invariants:
 
 ## Tool Registry
 
-`index.ts` builds one `ToolContext` from plugin-closure state (mutable refs for the account-manager cache plus read-only helper functions) and passes it to `createToolRegistry(ctx)` in `lib/tools/index.ts`, which registers 25 OpenCode tools — `codex-list`, `codex-switch`, `codex-warm`, and the rest. By convention every registered `codex-*` tool is its own file under `lib/tools/` and exports a `createCodex<Name>Tool(ctx)` factory.
+`index-runtime.ts` builds one `ToolContext` from plugin-closure state (mutable refs for the account-manager cache plus read-only helper functions) and passes it to `createToolRegistry(ctx)` in `lib/tools/index.ts`, which registers 25 OpenCode tools — `codex-list`, `codex-switch`, `codex-warm`, and the rest. By convention every registered `codex-*` tool is its own file under `lib/tools/` and exports a `createCodex<Name>Tool(ctx)` factory.
 
 Shared argument metadata lives in `lib/tools/args.ts` (`TOOL_OUTPUT_FORMAT_VALUES`, descriptions): the `format` field is `tool.schema.enum(...)` per tool — schema calls stay inline because a shared schema factory's inferred zod type cannot cross the module boundary (TS2742). `lib/tools/doctor-repair.ts` (refresh + stale-state clear) and `lib/tools/refresh-account.ts` (single-use refresh persistence) are shared helpers, not registered tools.
 
@@ -106,7 +108,7 @@ The standalone CLI mirrors a subset: `doctor`, `status`, `list`, `limits`, `dash
 
 ## OpenCode V2
 
-OpenCode 2.0.16+ calls `setup` on the default exports instead of the V1 hooks. `index.ts` delegates to `setupV2(context, createPluginRuntime)` in `lib/opencode-v2.ts`; `tui.ts` delegates to `setupV2Tui` in `lib/opencode-v2-tui.ts`. The adapter reuses the shared V1 runtime rather than duplicating it.
+OpenCode 2.0.16+ calls `setup` on the default exports instead of the V1 hooks. `index.ts` lazy-loads the shared runtime and delegates to `setupV2(context, createPluginRuntime)` in `lib/opencode-v2.ts`; `tui.ts` delegates to `setupV2Tui` in `lib/opencode-v2-tui.ts`. The adapter reuses the shared V1 runtime rather than duplicating it.
 
 | Module | Role |
 | --- | --- |
@@ -215,7 +217,7 @@ docs/
 ## Invariants
 
 1. OAuth callback port `1455`, path `/auth/callback`, bound on `127.0.0.1` and `::1`.
-2. `dist/` is generated; sources are `index.ts`, `tui.ts`, `lib/`, `scripts/`, `config/`, `docs/`.
+2. `dist/` is generated; sources are `index.ts`, `index-runtime.ts`, `tui.ts`, `tui-runtime.ts`, `lib/`, `scripts/`, `config/`, `docs/`.
 3. Canonical name `oc-codex-multi-auth`; exports `"."` and `"./tui"`. Stale `oc-chatgpt-multi-auth` entries are normalized, never duplicated.
 4. `store: false` and `reasoning.encrypted_content` stay on every shipped template entry and on the wire (V1 via custom fetch, V2 via `createV2Fetch`).
 5. Account emails/tokens never appear in diagnostics, tool output, or logs; `maskEmail` routes through `lib/account-display.ts`.
