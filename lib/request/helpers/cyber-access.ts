@@ -22,6 +22,8 @@ import { RequestError } from "../../errors.js";
 import {
 	DEFAULT_MAX_STREAM_DURATION_MS,
 	DEFAULT_STREAM_STALL_TIMEOUT_MS,
+	processSsePayload,
+	type ParsedSseResult,
 } from "../response-handler.js";
 import { getEffortSuffix, stripEffortSuffix } from "./effort-suffix.js";
 
@@ -99,6 +101,8 @@ export function classifyCyberAccessError(status: number, errorBody: unknown): Cy
 
 const MAX_PEEK_BYTES = 64 * 1024;
 
+type TerminalStreamError = Extract<ParsedSseResult, { kind: "error" }>["error"];
+
 type ReaderReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>;
 
 type PeekOptions = {
@@ -168,15 +172,22 @@ function cancelAndRelease(reader: ReadableStreamDefaultReader<Uint8Array>): void
 export async function peekServedCyberAccessProgram(
 	response: Response,
 	options: PeekOptions = {},
-): Promise<{ response: Response; served: CyberAccessProgram | null | undefined; elapsedMs: number }> {
-	if (!response.body) return { response, served: undefined, elapsedMs: 0 };
+): Promise<{
+	response: Response;
+	served: CyberAccessProgram | null | undefined;
+	terminalError: TerminalStreamError | undefined;
+	elapsedMs: number;
+}> {
+	if (!response.body) return { response, served: undefined, terminalError: undefined, elapsedMs: 0 };
 	const reader = response.body.getReader();
 	const chunks: Uint8Array[] = [];
 	const decoder = new TextDecoder();
 	let text = "";
 	let size = 0;
 	let served: CyberAccessProgram | null | undefined;
+	let terminalError: TerminalStreamError | undefined;
 	let done = false;
+	let readerDiscarded = false;
 	const startedAt = Date.now();
 	const stallTimeoutMs = Math.max(
 		1_000,
@@ -187,6 +198,11 @@ export async function peekServedCyberAccessProgram(
 		Math.floor(options.maxStreamDurationMs ?? DEFAULT_MAX_STREAM_DURATION_MS),
 	);
 	const deadline = startedAt + maxDurationMs;
+	const discardReader = (): void => {
+		if (readerDiscarded) return;
+		readerDiscarded = true;
+		cancelAndRelease(reader);
+	};
 	try {
 		while (served === undefined && size < MAX_PEEK_BYTES) {
 			const remaining = deadline - Date.now();
@@ -199,7 +215,7 @@ export async function peekServedCyberAccessProgram(
 					options.signal,
 				);
 			} catch (error) {
-				cancelAndRelease(reader);
+				discardReader();
 				throw error;
 			}
 			if (result.done) {
@@ -210,15 +226,20 @@ export async function peekServedCyberAccessProgram(
 			chunks.push(result.value);
 			size += result.value.byteLength;
 			text += decoder.decode(result.value, { stream: true });
-			served = findServedProgram(text, false);
+			const scan = findServedProgram(text, false);
+			served = scan.served;
+			terminalError = scan.terminalError;
+			if (terminalError) break;
 		}
 	} catch (error) {
-		if (!(error instanceof RequestError) && !(error instanceof Error && error.name === "AbortError")) {
-			cancelAndRelease(reader);
-		}
+		discardReader();
 		throw error;
 	}
-	if (served === undefined && done) served = findServedProgram(text, true);
+	if (served === undefined && terminalError === undefined && done) {
+		const scan = findServedProgram(text, true);
+		served = scan.served;
+		terminalError = scan.terminalError;
+	}
 	const replay = new ReadableStream<Uint8Array>({
 		start(controller) {
 			for (const chunk of chunks) controller.enqueue(chunk);
@@ -248,6 +269,7 @@ export async function peekServedCyberAccessProgram(
 			headers: response.headers,
 		}),
 		served,
+		terminalError,
 		elapsedMs: Date.now() - startedAt,
 	};
 }
@@ -267,7 +289,7 @@ function parseJson(text: string): unknown {
 	}
 }
 
-function findServedProgram(text: string, eof: boolean): CyberAccessProgram | null | undefined {
+function findServedProgram(text: string, eof: boolean): { served: CyberAccessProgram | null | undefined; terminalError: TerminalStreamError | undefined } {
 	// WHATWG SSE accepts LF, CRLF, and CR line endings. Normalize for analysis only;
 	// the byte chunks replayed to the caller are never rewritten.
 	const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
@@ -284,13 +306,17 @@ function findServedProgram(text: string, eof: boolean): CyberAccessProgram | nul
 		if (!joined || joined === "[DONE]") continue;
 		const event = parseJson(joined);
 		const served = extractAccessProgram((event as { response?: unknown } | undefined)?.response);
-		if (served !== undefined) return served;
+		if (served !== undefined) return { served, terminalError: undefined };
+		const terminal = typeof event === "string" ? null : processSsePayload(joined);
+		if (terminal?.kind === "error") return { served: undefined, terminalError: terminal.error };
 	}
 
 	// Non-streaming Responses payloads are plain JSON rather than SSE. They may
 	// arrive in several chunks, so only a parseable complete object is evidence.
 	const trimmed = text.trim();
-	if (!trimmed.startsWith("{") || trimmed.startsWith("{") && trimmed.includes("\ndata:")) return undefined;
+	if (!trimmed.startsWith("{") || trimmed.startsWith("{") && trimmed.includes("\ndata:")) {
+		return { served: undefined, terminalError: undefined };
+	}
 	const json = parseJson(trimmed);
-	return extractAccessProgram(json);
+	return { served: extractAccessProgram(json), terminalError: undefined };
 }

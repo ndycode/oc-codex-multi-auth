@@ -3266,6 +3266,13 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 						const isKnownUnsupported = (candidate: ManagedAccount): boolean =>
 							unsupportedAccountKeys.has(getAccountDiagnosticsKey(candidate)) ||
 							modelEntitlements.isUnsupported(getCreditsAccountKey(candidate), poolModel);
+						const hasSupportedAlternativeCandidate = (current: ManagedAccount): boolean =>
+							accountManager.getAccountsSnapshot().some((candidate) =>
+								candidate.index !== current.index &&
+								!attempted.has(candidate.index) &&
+								(!strictAccountPool || isPoolMember(candidate.index)) &&
+								!isKnownUnsupported(candidate),
+							);
 						// One `/wham/usage` read for an account whose balance this
 						// process has not seen recently. Free, and the only way to know
 						// a balance before a turn is billed to it.
@@ -3450,7 +3457,11 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 				if (!account || attempted.has(account.index)) {
 					break;
 				}
-				if (isKnownUnsupported(account)) {
+				if (
+					daybreakRequested &&
+					isKnownUnsupported(account) &&
+					hasSupportedAlternativeCandidate(account)
+				) {
 					attempted.add(account.index);
 					continue;
 				}
@@ -4450,12 +4461,23 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 							logWarn(
 								`Daybreak response verification failed for account ${account.index + 1}: ${runtimeMetrics.lastError}. Rotating.`,
 							);
-							consumeRetryBudget("server", "Daybreak response verification failure");
+							if (!consumeRetryBudget("server", "Daybreak response verification failure")) {
+								return new Response(
+									JSON.stringify({
+										error: {
+											type: "stream_error",
+											code: "stream_error",
+											message: runtimeMetrics.lastError,
+										},
+									}),
+									{ status: 502, headers: { "content-type": "application/json; charset=utf-8" } },
+								);
+							}
 							break;
 						}
 						response = peeked.response;
 						responsePeekElapsedMs = peeked.elapsedMs;
-						if (peeked.served === undefined) {
+						if (peeked.served === undefined && !peeked.terminalError) {
 							await response.body?.cancel().catch(() => undefined);
 							accountManager.refundToken(account, modelFamily, model);
 							accountManager.recordFailure(account, modelFamily, model);
@@ -4466,10 +4488,21 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 							runtimeMetrics.lastError = `Account ${account.index + 1} returned an unverifiable ${model} response for ${requestedCyberAccessProgram}`;
 							runtimeMetrics.lastErrorCategory = "stream";
 							logWarn(`${runtimeMetrics.lastError}. Trying the next account.`);
-							consumeRetryBudget("server", "Unverifiable Daybreak response");
+							if (!consumeRetryBudget("server", "Unverifiable Daybreak response")) {
+								return new Response(
+									JSON.stringify({
+										error: {
+											type: "stream_error",
+											code: "access_program_unverified",
+											message: runtimeMetrics.lastError,
+										},
+									}),
+									{ status: 502, headers: { "content-type": "application/json; charset=utf-8" } },
+								);
+							}
 							break;
 						}
-						if (peeked.served !== requestedCyberAccessProgram) {
+						if (peeked.served !== undefined && peeked.served !== requestedCyberAccessProgram) {
 							const served = peeked.served ?? "standard";
 							daybreakAccessRefusal = { served };
 							await response.body?.cancel().catch(() => undefined);

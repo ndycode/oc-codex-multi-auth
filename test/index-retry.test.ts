@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { convertSseToJson } from "../lib/request/response-handler.js";
 
 vi.mock("@opencode-ai/plugin/tool", () => {
 	const makeSchema = () => ({
@@ -77,7 +78,22 @@ vi.mock("../lib/request/fetch-helpers.js", () => ({
 		message: undefined,
 	}),
 	shouldFallbackToGpt52OnUnsupportedGpt53: () => false,
-	handleSuccessResponse: async (response: Response) => response,
+	handleSuccessResponse: async (response: Response) => {
+		if (!response.headers.get("content-type")?.includes("text/event-stream")) return response;
+		const text = await response.text();
+		if (!text.includes('"type":"error"')) {
+			return new Response(text, {
+				status: response.status,
+				statusText: response.statusText,
+				headers: response.headers,
+			});
+		}
+		return convertSseToJson(new Response(text, {
+			status: response.status,
+			statusText: response.statusText,
+			headers: response.headers,
+		}), response.headers);
+	},
 }));
 
 vi.mock("../lib/request/request-transformer.js", () => ({
@@ -651,6 +667,26 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 
 			expect(fetchMock).toHaveBeenCalledTimes(2);
 			expect(response.status).toBe(200);
+		});
+
+		it("preserves a terminal stream error instead of treating it as unverifiable", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock.mockImplementation(async () => new Response(
+				'data: {"type":"error","error":{"message":"contract error","code":"test_code"}}\n\n',
+				{ status: 200, headers: { "content-type": "text/event-stream" } },
+			));
+
+			const fetchPromise = sdk.fetch("https://example.com", {});
+			await vi.runAllTimersAsync();
+			const response = await fetchPromise;
+
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(response.status).toBe(502);
+			const body = await response.json();
+			expect(body.error).toMatchObject({ message: "contract error", code: "test_code" });
 		});
 
 		it("returns a model-level Daybreak refusal without trying other accounts", async () => {

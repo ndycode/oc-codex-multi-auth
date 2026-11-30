@@ -103,7 +103,7 @@ export async function readBoundedResponseText(
 	return new TextDecoder().decode(merged);
 }
 
-type ParsedSseResult =
+export type ParsedSseResult =
 	| {
 			kind: "response";
 			response: unknown;
@@ -218,7 +218,7 @@ const SSE_RESULT_MARKER_PATTERN =
  * @param sseText - Complete SSE stream text
  * @returns Final response object or null if not found
  */
-function processSsePayload(payload: string): ParsedSseResult | null {
+export function processSsePayload(payload: string): ParsedSseResult | null {
 	if (!payload || payload === "[DONE]") return null;
 	if (!SSE_RESULT_MARKER_PATTERN.test(payload)) return null;
 	try {
