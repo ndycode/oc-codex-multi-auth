@@ -480,6 +480,16 @@ export function formatPromptStatusText(params: {
 		? quotaPartsWithoutReset.join(separator)
 		: quota;
 	const primaryQuotaWithoutReset = quotaPartsWithoutReset[0] ?? primaryQuota;
+	const available = params.availableChars;
+	// Budgets are display columns, not code units: a candidate is only
+	// eligible if its grapheme-aware width fits, so CJK labels and emoji
+	// cannot overflow a terminal `string.length` would call short enough.
+	const maxChars =
+		(typeof available === "number" &&
+		Number.isFinite(available) &&
+		available > 0
+			? Math.floor(available)
+			: maxStatusChars(params.width)) - (params.reservedChars ?? 0);
 	// Each account-bearing rung tries every hint form before the ladder gives
 	// up on showing the account at all.
 	const withAccount = (rest: string | undefined, prefix?: string) =>
@@ -500,16 +510,6 @@ export function formatPromptStatusText(params: {
 		variant,
 		...accountForms,
 	].filter((candidate): candidate is string => Boolean(candidate));
-	const available = params.availableChars;
-	// Budgets are display columns, not code units: a candidate is only
-	// eligible if its grapheme-aware width fits, so CJK labels and emoji
-	// cannot overflow a terminal `string.length` would call short enough.
-	const maxChars =
-		(typeof available === "number" &&
-		Number.isFinite(available) &&
-		available > 0
-			? Math.floor(available)
-			: maxStatusChars(params.width)) - (params.reservedChars ?? 0);
 	return (
 		candidates.find((candidate) => displayWidth(candidate) <= maxChars) ?? ""
 	);
@@ -642,10 +642,15 @@ export function formatQuotaOverviewStatusLines(params: {
 	reservedChars?: number;
 	maxRows?: number;
 }): string[] {
+	const maxChars = resolveOverviewChars(params);
+	const maxRows = params.maxRows ?? 1;
 	return fitStatusLines(
-		formatQuotaOverviewCandidates(params.accounts, params.options),
-		resolveOverviewChars(params),
-		params.maxRows ?? 1,
+		formatQuotaOverviewCandidates(params.accounts, params.options, {
+			maxChars,
+			maxRows,
+		}),
+		maxChars,
+		maxRows,
 	);
 }
 

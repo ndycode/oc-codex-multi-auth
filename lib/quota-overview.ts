@@ -278,41 +278,35 @@ export function orderOverviewAccounts(
 	accounts: readonly QuotaOverviewAccount[],
 	order: QuotaOverviewOrder,
 ): QuotaOverviewAccount[] {
-	const sorted = [...accounts];
-	if (order === "most-used" || order === "least-used") {
-		const direction = order === "most-used" ? 1 : -1;
-		return sorted.sort((left, right) => {
-			const leftPercent = governingLeftPercent(left);
-			const rightPercent = governingLeftPercent(right);
-			if (leftPercent === undefined && rightPercent === undefined) {
-				return left.index - right.index;
-			}
-			if (leftPercent === undefined) return 1;
-			if (rightPercent === undefined) return -1;
-			if (leftPercent !== rightPercent) {
-				return direction * (leftPercent - rightPercent);
-			}
-			return left.index - right.index;
-		});
-	}
-	if (order === "renewing-earliest" || order === "renewing-latest") {
-		const direction = order === "renewing-earliest" ? 1 : -1;
-		return sorted.sort((left, right) => {
-			const leftReset = governingResetAtMs(left);
-			const rightReset = governingResetAtMs(right);
-			if (leftReset === undefined && rightReset === undefined) {
-				return left.index - right.index;
-			}
-			if (leftReset === undefined) return 1;
-			if (rightReset === undefined) return -1;
-			if (leftReset !== rightReset) return direction * (leftReset - rightReset);
-			return left.index - right.index;
-		});
-	}
-	// `number` and anything unrecognized: an order nobody asked for must not
-	// silently become one of the sorted ones, which would move accounts around
-	// under a reader who configured nothing.
-	return sorted.sort((left, right) => left.index - right.index);
+	// Decorate-sort-undecorate: each governing window is resolved once per
+	// account instead of once per comparator invocation. Pool status lines
+	// render frequently enough that the O(n log n) repeated scans dominated
+	// ordering for large pools.
+	const keyFor = (account: QuotaOverviewAccount): number | undefined => {
+		if (order === "most-used" || order === "least-used") {
+			return governingLeftPercent(account);
+		}
+		if (order === "renewing-earliest" || order === "renewing-latest") {
+			return governingResetAtMs(account);
+		}
+		return account.index;
+	};
+	const direction =
+		order === "least-used" || order === "renewing-latest" ? -1 : 1;
+	const decorated = accounts.map((account) => ({
+		account,
+		key: keyFor(account),
+	}));
+	decorated.sort((left, right) => {
+		if (left.key === undefined && right.key === undefined) {
+			return left.account.index - right.account.index;
+		}
+		if (left.key === undefined) return 1;
+		if (right.key === undefined) return -1;
+		if (left.key !== right.key) return direction * (left.key - right.key);
+		return left.account.index - right.account.index;
+	});
+	return decorated.map((entry) => entry.account);
 }
 
 const EMAIL_LIKE = /^[^\s@]+@[^\s@]+$/;
@@ -614,6 +608,7 @@ function annotationRungs(
 export function formatQuotaOverviewCandidates(
 	accounts: readonly QuotaOverviewAccount[],
 	options: QuotaOverviewOptions,
+	fit?: { maxChars: number; maxRows: number },
 ): string[] {
 	const now = options.now ?? Date.now();
 	const maskEmail = options.maskEmail ?? false;
@@ -637,7 +632,51 @@ export function formatQuotaOverviewCandidates(
 		: [];
 
 	const bodies: string[] = [];
-	if (options.layout !== "count" && options.layout !== "total") {
+	let skipAccountBodies = false;
+	if (
+		fit?.maxRows === 1 &&
+		options.layout === "accounts"
+	) {
+		// Every account-layout rung eventually drops all annotations. When
+		// even that shortest possible one-row rendering cannot fit, none of the
+		// longer rungs can either, so formatting them only to reject them is
+		// quadratic noise on large pools. This lower bound uses numeric names
+		// unless position alone may legally identify accounts (or the user
+		// already chose no names); it never skips a form that could fit.
+		const positionsCanBeImplicit =
+			options.names === "none" ||
+			(options.order === "number" &&
+				usable.length === accounts.length &&
+				usable.every((account, position) => account.index === position + 1));
+		let validCount = 0;
+		let segmentsWidth = 0;
+		for (const account of usable) {
+			const governing = resolveGoverningWindow(account);
+			if (!governing || !isPercent(governing.leftPercent)) continue;
+			validCount += 1;
+			segmentsWidth += formatQuotaPercent(governing.leftPercent, options.mode).length;
+			if (!positionsCanBeImplicit) {
+				const numberNameWidth = `#${account.index}`.length;
+				const configuredNameWidth = options.names === "label"
+					? resolveAccountName(account, "label", maskEmail)?.length
+					: undefined;
+				const nameWidth = configuredNameWidth === undefined
+					? numberNameWidth
+					: Math.min(configuredNameWidth, numberNameWidth);
+				segmentsWidth += nameWidth + 1;
+			}
+		}
+		if (validCount > 1) segmentsWidth += (validCount - 1) * 2;
+		const minimumWidth = validCount > 0
+			? totalText.length + 2 + segmentsWidth
+			: 0;
+		skipAccountBodies = minimumWidth > fit.maxChars;
+	}
+	if (
+		!skipAccountBodies &&
+		options.layout !== "count" &&
+		options.layout !== "total"
+	) {
 		// Position identifies an account only when the accounts are in number
 		// order, none of them is missing from the line, and the numbers run
 		// 1..n with no gap - a deduplicated or disabled account leaves indices
