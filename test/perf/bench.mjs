@@ -539,7 +539,12 @@ const tuiStatus = await import(
 	pathToFileURL(join(DIST, "lib/tui-status.js")).href
 );
 const indexMod = await import(pathToFileURL(join(DIST, "index.js")).href);
-const tuiMod = await import(pathToFileURL(join(DIST, "tui.js")).href);
+// Status-slot measurement is an internal implementation helper. The public
+// TUI entrypoint is intentionally lazy, so benchmark the runtime module it
+// delegates to rather than treating implementation exports as public API.
+const tuiRuntimeMod = await import(
+	pathToFileURL(join(DIST, "tui-runtime.js")).href
+);
 
 const {
 	transformRequestBody,
@@ -568,7 +573,7 @@ const { setStoragePathDirect } = storageState;
 const { loadPluginConfig, resetPluginConfigCache } = config;
 const { formatPromptStatusText, formatQuotaOverviewStatusLines } = tuiStatus;
 const { OpenAIOAuthPlugin } = indexMod;
-const { measureStatusSlot } = tuiMod;
+const { measureStatusSlot } = tuiRuntimeMod;
 
 const rawArgs = process.argv.slice(2);
 const only = [];
