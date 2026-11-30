@@ -279,6 +279,24 @@ describe("credential snapshots: significance", () => {
 		).toBe(true);
 	});
 
+	it("treats own prototype-named keys as data in significance comparisons", () => {
+		const previous = JSON.parse(
+			'{"version":3,"accounts":[{"addedAt":1,"lastUsed":2,"refreshToken":"rt-1","__proto__":{"kept":true}}],"activeIndex":0}',
+		) as { accounts: Array<Record<string, unknown>> };
+		// `JSON.parse` creates a real own `__proto__` property. Canonicalization
+		// must preserve it as data rather than use it to mutate a plain object's
+		// prototype and accidentally compare the significant document as equal.
+		expect(Object.hasOwn(previous.accounts[0] ?? {}, "__proto__")).toBe(true);
+
+		expect(
+			isSignificantStorageChange(JSON.stringify(previous), {
+				version: 3,
+				accounts: [{ refreshToken: "rt-1", addedAt: 1, lastUsed: 2 }],
+				activeIndex: 0,
+			}),
+		).toBe(true);
+	});
+
 	it("ignores key order and undefined-valued keys in the incoming document", () => {
 		const previous = JSON.stringify({
 			version: 3,

@@ -120,7 +120,11 @@ function canonicalize(value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;
 
   const source = value as Record<string, unknown>;
-  const result: Record<string, unknown> = {};
+  // Null-prototype: canonicalization consumes JSON.parse output, where an own
+  // `__proto__` key is real data. Assigning that key onto `{}` would mutate
+  // the accumulator's prototype and drop the key, making significant content
+  // compare equal to a store that never had it.
+  const result: Record<string, unknown> = Object.create(null);
   for (const key of Object.keys(source).sort()) {
     const entry = source[key];
     if (entry === undefined) continue;
@@ -134,7 +138,7 @@ function projectAccount(account: unknown): unknown {
     return account;
   }
   const source = account as Record<string, unknown>;
-  const result: Record<string, unknown> = {};
+  const result: Record<string, unknown> = Object.create(null);
   for (const key of Object.keys(source)) {
     if (IGNORED_ACCOUNT_FIELDS.has(key)) continue;
     result[key] = source[key];
@@ -155,7 +159,7 @@ function significantProjection(document: unknown): string {
   }
 
   const source = document as Record<string, unknown>;
-  const projected: Record<string, unknown> = {};
+  const projected: Record<string, unknown> = Object.create(null);
   for (const key of Object.keys(source)) {
     if (IGNORED_ROOT_FIELDS.has(key) || key === "accounts") continue;
     projected[key] = source[key];
