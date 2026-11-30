@@ -1174,7 +1174,7 @@ const module: TuiPluginModule = {
 		api.lifecycle.onDispose(() => {
 			statusSlotDisposed = true;
 		});
-		const disposeCommand = api.command.register(() => [
+		const disposeCommand = api.command?.register(() => [
 			{
 				title: "Codex quota details",
 				value: "codex.quota.details",
@@ -1184,7 +1184,7 @@ const module: TuiPluginModule = {
 				onSelect: () => showQuotaDetails(api),
 			},
 		]);
-		api.lifecycle.onDispose(disposeCommand);
+		if (disposeCommand) api.lifecycle.onDispose(disposeCommand);
 	},
 };
 
