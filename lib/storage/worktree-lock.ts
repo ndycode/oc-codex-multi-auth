@@ -23,10 +23,12 @@
  *     enforcement.
  *
  * Cross-host note: we cannot probe a PID on a different machine, so a lock
- * written from another hostname is always treated as live until its
- * `lastActive` timestamp ages past STALE_THRESHOLD_MS. This is conservative
- * but matches the audit requirement to "not block" — the worst case is a
- * warning the user can dismiss.
+ * written from another hostname is treated as live until its `lastActive`
+ * timestamp ages past STALE_THRESHOLD_MS. A timestamp more than a day in the
+ * future is instead reclaimed as corrupt: ordinary clock skew stays
+ * conservative, but an unbounded future stamp must not pin the lock for
+ * months or years. This matches the audit requirement to "not block" — the
+ * worst case is a warning the user can dismiss.
  *
  * Guards against two worktrees of the same repository racing on one
  * account file.
