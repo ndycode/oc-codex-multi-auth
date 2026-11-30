@@ -24,7 +24,9 @@
   },
   "include": [
     "index.ts",
+    "index-runtime.ts",
     "tui.ts",
+    "tui-runtime.ts",
     "lib/**/*.ts",
     "lib/**/*.d.ts"
   ],

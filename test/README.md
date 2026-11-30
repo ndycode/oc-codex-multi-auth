@@ -39,7 +39,7 @@ Vitest globals are on (`describe`, `it`, `expect`); `testTimeout`/`hookTimeout` 
 
 ## Coverage floors (`vitest.config.ts`)
 
-V8 coverage over `lib/**/*.ts`, `index.ts`, `tui.ts`. `perFile: true` makes every threshold — including the global one — apply file by file, so the global floor is 0 (no instrumented file may be entirely unmeasured) and the real gates are per-directory:
+V8 coverage over `lib/**/*.ts`, `index.ts`, `index-runtime.ts`, `tui.ts`, `tui-runtime.ts`. `perFile: true` makes every threshold — including the global one — apply file by file, so the global floor is 0 (no instrumented file may be entirely unmeasured) and the real gates are per-directory:
 
 | Glob | stmts | branches | funcs | lines |
 |------|------:|---------:|------:|------:|
@@ -51,8 +51,8 @@ V8 coverage over `lib/**/*.ts`, `index.ts`, `tui.ts`. `perFile: true` makes ever
 | `lib/request/**` | 84 | 78 | 88 | 90 |
 | `lib/storage/**` | 45 | 48 | 52 | 45 |
 | `lib/tools/**` | 36 | 33 | 54 | 36 |
-| `index.ts` | 69 | 50 | 70 | 70 |
-| `tui.ts` | 25 | 30 | 22 | 26 |
+| `index-runtime.ts` | 69 | 50 | 70 | 70 |
+| `tui-runtime.ts` | 25 | 30 | 22 | 26 |
 | `lib/ui/**` | 0 | 0 | 0 | 0 |
 | `lib/recovery.ts`, `lib/storage.ts` (barrels) | 25 | 15 | 25 | 25 |
 

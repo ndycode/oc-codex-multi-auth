@@ -34,7 +34,7 @@ import {
 	writeSessionQuotaEntry,
 	type TuiQuotaSnapshot,
 } from "../lib/tui-quota-cache.js";
-import { refreshQuotaStatusInner, resolveQuotaPollTarget } from "../tui.js";
+import { refreshQuotaStatusInner, resolveQuotaPollTarget } from "../tui-runtime.js";
 
 const storage: AccountStorageV3 = {
 	version: 3,

@@ -36,9 +36,16 @@
 	},
 	{
 		"match": "import dist/index.js module-eval (cold)",
-		"baseline": 91,
+		"baseline": 5,
 		"unit": "ms",
-		"label": "import ~91ms",
+		"label": "import <5ms",
+		"higherIsBetter": false
+	},
+	{
+		"match": "import dist/tui.js module-eval (cold)",
+		"baseline": 5,
+		"unit": "ms",
+		"label": "tui import <5ms",
 		"higherIsBetter": false
 	}
 ]

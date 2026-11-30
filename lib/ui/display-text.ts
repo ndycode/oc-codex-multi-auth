@@ -59,7 +59,17 @@ export function stripSgrSequences(text: string): string {
 /* Display width                                                            */
 /* ------------------------------------------------------------------------ */
 
-const segmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
+let segmenter: Intl.Segmenter | undefined;
+
+/**
+ * Intl.Segmenter construction costs several milliseconds of module-evaluation
+ * time even when a host never renders quota text. Keep the instance lazy, then
+ * reuse it for every subsequent width measurement.
+ */
+function getGraphemeSegmenter(): Intl.Segmenter {
+	segmenter ??= new Intl.Segmenter("en", { granularity: "grapheme" });
+	return segmenter;
+}
 
 /** Code points that render in zero columns (controls, combining, invisible). */
 function isZeroWidthCodePoint(cp: number): boolean {
@@ -193,7 +203,7 @@ function graphemeDisplayWidth(segment: string): number {
 export function displayWidth(text: string): number {
 	const stripped = stripAnsiSequences(text);
 	let width = 0;
-	for (const { segment } of segmenter.segment(stripped)) {
+	for (const { segment } of getGraphemeSegmenter().segment(stripped)) {
 		width += graphemeDisplayWidth(segment);
 	}
 	return width;
@@ -224,7 +234,7 @@ export function truncateToDisplayWidth(
 			if (SGR_SEQUENCE.test(part)) sawSgr = true;
 			continue;
 		}
-		for (const { segment } of segmenter.segment(part)) {
+		for (const { segment } of getGraphemeSegmenter().segment(part)) {
 			const width = graphemeDisplayWidth(segment);
 			if (used + width > keep) break outer;
 			output += segment;

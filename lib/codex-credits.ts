@@ -109,12 +109,18 @@ export function hasSpendableCredits(balance: CreditsBalance | null | undefined):
 	return balance.hasCredits;
 }
 
-const CREDITS_NUMBER_FORMAT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+let creditsNumberFormat: Intl.NumberFormat | undefined;
+
+/** NumberFormat construction is expensive enough to keep off the import path. */
+function getCreditsNumberFormat(): Intl.NumberFormat {
+	creditsNumberFormat ??= new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+	return creditsNumberFormat;
+}
 
 /** `62,500`, `unlimited`, or `available` when the backend stated no number. */
 export function formatCreditsBalance(balance: CreditsBalance): string {
 	if (balance.unlimited) return "unlimited";
-	if (balance.balance !== null) return CREDITS_NUMBER_FORMAT.format(balance.balance);
+	if (balance.balance !== null) return getCreditsNumberFormat().format(balance.balance);
 	return balance.hasCredits ? "available" : "0";
 }
 
