@@ -7,6 +7,25 @@ The current stable release line is `6.x`. This file is the complete release hist
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.34.1] - 2026-12-01
+
+### Changed
+- Plugin entrypoints now load the runtime graph lazily. Request shaping uses copy-on-write payloads, shared prompt resolution work, cached backoff keys, and batched SSE decoding. ([#313](https://github.com/ndycode/oc-codex-multi-auth/pull/313), [#314](https://github.com/ndycode/oc-codex-multi-auth/pull/314), [#318](https://github.com/ndycode/oc-codex-multi-auth/pull/318), [#319](https://github.com/ndycode/oc-codex-multi-auth/pull/319), [#323](https://github.com/ndycode/oc-codex-multi-auth/pull/323), thanks @devin-ai-integration)
+- Account selection, storage identity resolution, rotation wait scans, TUI rendering, and rapid config reloads now do less repeated work. ([#317](https://github.com/ndycode/oc-codex-multi-auth/pull/317), [#320](https://github.com/ndycode/oc-codex-multi-auth/pull/320), [#321](https://github.com/ndycode/oc-codex-multi-auth/pull/321), [#322](https://github.com/ndycode/oc-codex-multi-auth/pull/322), [#328](https://github.com/ndycode/oc-codex-multi-auth/pull/328), thanks @devin-ai-integration)
+
+### Fixed
+- Storage normalization preserves legacy dedupe chains and prototype-named snapshot keys. Quota parsing rejects signed numeric reset fragments. Keychain markers keep deterministic order. ([#315](https://github.com/ndycode/oc-codex-multi-auth/pull/315), [#324](https://github.com/ndycode/oc-codex-multi-auth/pull/324), [#325](https://github.com/ndycode/oc-codex-multi-auth/pull/325), [#331](https://github.com/ndycode/oc-codex-multi-auth/pull/331), thanks @devin-ai-integration)
+- Refresh and transaction leases now handle skewed clocks and lock timestamps safely. Retry and plugin disposal tests cover the affected lifecycles. ([#329](https://github.com/ndycode/oc-codex-multi-auth/pull/329), [#330](https://github.com/ndycode/oc-codex-multi-auth/pull/330), [#332](https://github.com/ndycode/oc-codex-multi-auth/pull/332), thanks @devin-ai-integration)
+
+### Security
+- Runtime dependencies and the OpenCode SDK moved to current versions, and high-severity transitive versions were removed. ([#326](https://github.com/ndycode/oc-codex-multi-auth/pull/326), [#327](https://github.com/ndycode/oc-codex-multi-auth/pull/327), [#333](https://github.com/ndycode/oc-codex-multi-auth/pull/333), thanks @devin-ai-integration)
+
+### Notes
+- The documentation now describes the current runtime, V2 refusal behavior, recovery paths, and email masking for shared output. ([#334](https://github.com/ndycode/oc-codex-multi-auth/pull/334), [#335](https://github.com/ndycode/oc-codex-multi-auth/pull/335), thanks @devin-ai-integration)
+
+### Internal
+- Integrated PRs [#313](https://github.com/ndycode/oc-codex-multi-auth/pull/313), [#314](https://github.com/ndycode/oc-codex-multi-auth/pull/314), [#315](https://github.com/ndycode/oc-codex-multi-auth/pull/315), [#317](https://github.com/ndycode/oc-codex-multi-auth/pull/317), [#318](https://github.com/ndycode/oc-codex-multi-auth/pull/318), [#319](https://github.com/ndycode/oc-codex-multi-auth/pull/319), [#320](https://github.com/ndycode/oc-codex-multi-auth/pull/320), [#321](https://github.com/ndycode/oc-codex-multi-auth/pull/321), [#322](https://github.com/ndycode/oc-codex-multi-auth/pull/322), [#323](https://github.com/ndycode/oc-codex-multi-auth/pull/323), [#324](https://github.com/ndycode/oc-codex-multi-auth/pull/324), [#325](https://github.com/ndycode/oc-codex-multi-auth/pull/325), [#326](https://github.com/ndycode/oc-codex-multi-auth/pull/326), [#327](https://github.com/ndycode/oc-codex-multi-auth/pull/327), [#328](https://github.com/ndycode/oc-codex-multi-auth/pull/328), [#329](https://github.com/ndycode/oc-codex-multi-auth/pull/329), [#330](https://github.com/ndycode/oc-codex-multi-auth/pull/330), [#331](https://github.com/ndycode/oc-codex-multi-auth/pull/331), [#332](https://github.com/ndycode/oc-codex-multi-auth/pull/332), [#333](https://github.com/ndycode/oc-codex-multi-auth/pull/333), [#334](https://github.com/ndycode/oc-codex-multi-auth/pull/334), and [#335](https://github.com/ndycode/oc-codex-multi-auth/pull/335) at release commit [`b4c915b`](https://github.com/ndycode/oc-codex-multi-auth/commit/b4c915b95aec0c0c4c66385189320f7cc27547ea), thanks @devin-ai-integration.
+
 ## [6.34.0] - 2026-11-30
 
 ### Added
