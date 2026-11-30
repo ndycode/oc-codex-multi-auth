@@ -22,6 +22,7 @@ import { RequestError } from "../../errors.js";
 import {
 	DEFAULT_MAX_STREAM_DURATION_MS,
 	DEFAULT_STREAM_STALL_TIMEOUT_MS,
+	MAX_SSE_SIZE,
 	processSsePayload,
 	type ParsedSseResult,
 } from "../response-handler.js";
@@ -195,6 +196,7 @@ export async function peekServedCyberAccessProgram(
 	const decoder = new TextDecoder();
 	let text = "";
 	let size = 0;
+	let byteLimit = MAX_PEEK_BYTES;
 	let served: CyberAccessProgram | null | undefined;
 	let terminalError: TerminalStreamError | undefined;
 	let done = false;
@@ -215,7 +217,7 @@ export async function peekServedCyberAccessProgram(
 		cancelAndRelease(reader);
 	};
 	try {
-		while (served === undefined && size < MAX_PEEK_BYTES) {
+		while (served === undefined && size < byteLimit) {
 			const remaining = deadline - Date.now();
 			if (remaining <= 0) throw timeoutError();
 			let result: ReaderReadResult;
@@ -237,6 +239,9 @@ export async function peekServedCyberAccessProgram(
 			chunks.push(result.value);
 			size += result.value.byteLength;
 			text += decoder.decode(result.value, { stream: true });
+			if (byteLimit === MAX_PEEK_BYTES && size >= MAX_PEEK_BYTES && isPlainJsonCandidate(text)) {
+				byteLimit = MAX_SSE_SIZE;
+			}
 			const scan = findServedProgram(text, false);
 			served = scan.served;
 			terminalError = scan.terminalError;
@@ -300,6 +305,11 @@ function parseJson(text: string): unknown {
 	}
 }
 
+function isPlainJsonCandidate(text: string): boolean {
+	const trimmed = text.trimStart();
+	return trimmed.startsWith("{") && !trimmed.includes("\ndata:");
+}
+
 function findServedProgram(text: string, eof: boolean): { served: CyberAccessProgram | null | undefined; terminalError: TerminalStreamError | undefined } {
 	// WHATWG SSE accepts LF, CRLF, and CR line endings. Normalize for analysis only;
 	// the byte chunks replayed to the caller are never rewritten.
@@ -318,8 +328,24 @@ function findServedProgram(text: string, eof: boolean): { served: CyberAccessPro
 		const event = parseJson(joined);
 		const terminal = typeof event === "string" ? null : processSsePayload(joined);
 		if (terminal?.kind === "error") return { served: undefined, terminalError: terminal.error };
-		const served = extractAccessProgram((event as { response?: unknown } | undefined)?.response);
-		if (served !== undefined) return { served, terminalError: undefined };
+		const responseObject = event && typeof event === "object"
+			? (event as { response?: unknown }).response
+			: undefined;
+		const served = extractAccessProgram(responseObject);
+		const eventType = event && typeof event === "object"
+			? (event as { type?: unknown }).type
+			: undefined;
+		const carriesProgramField = responseObject !== null &&
+			typeof responseObject === "object" &&
+			Object.hasOwn(responseObject, "access_programs");
+		if (served !== undefined && (
+			served !== null ||
+			carriesProgramField ||
+			eventType === "response.completed" ||
+			eventType === "response.done"
+		)) {
+			return { served, terminalError: undefined };
+		}
 	}
 
 	// Non-streaming Responses payloads are plain JSON rather than SSE. They may

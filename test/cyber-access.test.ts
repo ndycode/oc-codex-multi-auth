@@ -146,6 +146,35 @@ describe("Daybreak pools and errors", () => {
 		expect(peeked.served).toBe("standard");
 	});
 
+	it("reads a plain JSON response split into chunks beyond the SSE peek window", async () => {
+		const payload = JSON.stringify({
+			model: "gpt-6-sol",
+			access_programs: { cyber: "daybreak_blue" },
+			padding: "x".repeat(80 * 1024),
+		});
+		const bytes = new TextEncoder().encode(payload);
+		const source = new Response(new ReadableStream<Uint8Array>({
+			start(controller) {
+				for (let offset = 0; offset < bytes.length; offset += 4096) {
+					controller.enqueue(bytes.subarray(offset, offset + 4096));
+				}
+				controller.close();
+			},
+		}), { status: 200, headers: { "content-type": "application/json" } });
+		const peeked = await peekServedCyberAccessProgram(source);
+		expect(peeked.served).toBe("daybreak_blue");
+		expect(await peeked.response.text()).toBe(payload);
+	});
+
+	it("continues past a metadata-only response frame to a terminal error", async () => {
+		const body =
+			`data: ${JSON.stringify({ type: "response.created", response: { status: "in_progress" } })}\n\n` +
+			`data: ${JSON.stringify({ type: "response.failed", response: { status: "failed", error: { message: "upstream failed", code: "server_error" } } })}\n\n`;
+		const peeked = await peekServedCyberAccessProgram(new Response(body));
+		expect(peeked.served).toBeUndefined();
+		expect(peeked.terminalError).toMatchObject({ message: "upstream failed", code: "server_error" });
+	});
+
 	it("times out a stalled pre-event peek", async () => {
 		vi.useFakeTimers();
 		const source = new Response(new ReadableStream<Uint8Array>({

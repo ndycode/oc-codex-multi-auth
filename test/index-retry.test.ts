@@ -22,6 +22,7 @@ vi.mock("@opencode-ai/plugin/tool", () => {
 const transformState = vi.hoisted(() => ({
 	requestedCyberAccessProgram: undefined as string | undefined,
 }));
+const accountState = vi.hoisted(() => ({ refunds: 0 }));
 
 vi.mock("../lib/request/fetch-helpers.js", () => ({
 	applyServiceTier: () => undefined,
@@ -187,7 +188,9 @@ vi.mock("../lib/accounts.js", () => {
 
 		consumeToken() { return true; }
 
-		refundToken() {}
+		refundToken() {
+			accountState.refunds += 1;
+		}
 
 		markSwitched() {}
 
@@ -276,6 +279,7 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 		process.env.CODEX_AUTH_AUTO_PROTECT_CREDITS = "0";
 		process.env.CODEX_AUTH_QUOTA_NOTIFICATIONS = "0";
 
+		accountState.refunds = 0;
 		vi.useFakeTimers();
 		originalFetch = globalThis.fetch;
 		globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as any;
@@ -727,6 +731,26 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 			expect(response.status).toBe(502);
 			const body = await response.json();
 			expect(body.error).toMatchObject({ code: "server_is_overloaded", message: "upstream overloaded" });
+		});
+
+		it("refunds the local request token when the caller aborts during verification", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock.mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
+				start() {
+					// Never emits: the caller aborts while the first-event peek is pending.
+				},
+			}), { status: 200, headers: { "content-type": "text/event-stream" } }));
+
+			const controller = new AbortController();
+			const fetchPromise = sdk.fetch("https://example.com", { signal: controller.signal });
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			controller.abort();
+			await expect(fetchPromise).rejects.toMatchObject({ name: "AbortError" });
+			expect(accountState.refunds).toBe(1);
 		});
 
 		it("returns a model-level Daybreak refusal without trying other accounts", async () => {
