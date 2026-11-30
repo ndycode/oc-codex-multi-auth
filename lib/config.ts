@@ -144,6 +144,8 @@ let pluginConfigCache: {
 	readonly stat: PluginConfigFileStat | undefined;
 	readonly content: string | undefined;
 	readonly config: PluginConfig;
+	/** Whether this stat signature survived a confirmation read after the rapid-rewrite window. */
+	readonly statTrusted: boolean;
 } | undefined;
 
 export function resetPluginConfigCache(): void {
@@ -174,6 +176,21 @@ function sameConfigFileStat(
 }
 
 /**
+ * Timestamp signatures are a fast path, not proof of immutability: two writes
+ * in quick succession can share the same millisecond/ctime/size/inode on
+ * coarse-timestamp filesystems. For a short window after either timestamp,
+ * pay the small config-file read so a rapid hot reload cannot hide behind an
+ * unchanged signature; once the file is quiescent, the stat fast path applies.
+ */
+function isWithinRapidRewriteWindow(
+	stat: PluginConfigFileStat,
+	now: number = Date.now(),
+): boolean {
+	const newest = Math.max(stat.mtimeMs ?? 0, stat.ctimeMs ?? 0);
+	return newest > now - 2_000;
+}
+
+/**
  * Load plugin configuration from ~/.opencode/openai-codex-auth-config.json
  * Keeps the last usable configuration during incomplete writes; defaults on cold start.
  *
@@ -188,17 +205,22 @@ export function loadPluginConfig(): PluginConfig {
 		const stat = statPluginConfigFile();
 		if (
 			pluginConfigCache !== undefined &&
-			sameConfigFileStat(pluginConfigCache.stat, stat)
+			sameConfigFileStat(pluginConfigCache.stat, stat) &&
+			pluginConfigCache.statTrusted
 		) {
 			return pluginConfigCache.config;
 		}
 		const content = readFileSync(CONFIG_PATH, "utf-8");
+		// A read inside the uncertainty window is only a provisional snapshot:
+		// a later same-signature write can still hide behind it. The first read
+		// after the window confirms the quiescent bytes and earns the fast path.
+		const statTrusted = !isWithinRapidRewriteWindow(stat);
 		if (pluginConfigCache?.content === content) {
-			pluginConfigCache = { stat, content, config: pluginConfigCache.config };
+			pluginConfigCache = { stat, content, config: pluginConfigCache.config, statTrusted };
 			return pluginConfigCache.config;
 		}
 		const config = readPluginConfig(content) ?? pluginConfigCache?.config ?? DEFAULT_CONFIG;
-		pluginConfigCache = { stat, content, config };
+		pluginConfigCache = { stat, content, config, statTrusted };
 		return config;
 	} catch (error) {
 		if (hasErrorCode(error, "ENOENT")) {
@@ -211,6 +233,7 @@ export function loadPluginConfig(): PluginConfig {
 				stat: undefined,
 				content: undefined,
 				config: pluginConfigCache?.config ?? DEFAULT_CONFIG,
+				statTrusted: true,
 			};
 		} else {
 			logWarn(`Failed to read config from ${CONFIG_PATH}: ${error instanceof Error ? error.message : String(error)}`);
