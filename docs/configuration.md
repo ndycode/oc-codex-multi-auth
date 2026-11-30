@@ -77,15 +77,15 @@ either way. Per-model options override global options — see
 | `gpt-5.6-luna` | low, medium, high, xhigh, max |
 | `gpt-daybreak-blue-latest`, `gpt-daybreak-red-latest`, `gpt-5.6-cyber` | low, medium, high, xhigh, max, ultra (Daybreak-gated; add manually) |
 | `gpt-5.5`, `gpt-5.5-fast` | none, low, medium, high, xhigh |
-| `gpt-5.4`, `gpt-5.4-mini` | none, low, medium, high, xhigh (retired from Codex 2026-08-31; still routed if typed) |
+| `gpt-5.4`, `gpt-5.4-mini` | none, low, medium, high, xhigh |
 | `gpt-5.4-nano` | none, low, medium, high, xhigh |
 | `gpt-5.4-pro` | medium, high, xhigh (manual add; `none`/`low`/`minimal` coerce to `medium`) |
 | `gpt-5.2` | none, low, medium, high, xhigh |
-| `gpt-5-codex` | low, medium, high (default: high; `none`/`minimal` coerce to `low`, `xhigh` to `high`; API shutdown 2026-07-23, still routed) |
+| `gpt-5-codex` | low, medium, high (default: high; `none`/`minimal` coerce to `low`, `xhigh` to `high`) |
 | `gpt-5.3-codex`, `gpt-5.3-codex-spark`, `gpt-5.2-codex` | low, medium, high, xhigh (default: `xhigh`; Spark is entitlement-gated, manual add) |
-| `gpt-5.1-codex-max` | low, medium, high, xhigh (default: `high`; API shutdown 2026-07-23, still routed) |
-| `gpt-5.1-codex` | low, medium, high (legacy alias of `gpt-5-codex`; API shutdown 2026-07-23, still routed) |
-| `gpt-5.1-codex-mini` | medium, high (default: `medium`; API shutdown 2026-07-23, still routed) |
+| `gpt-5.1-codex-max` | low, medium, high, xhigh (default: `high`) |
+| `gpt-5.1-codex` | low, medium, high (alias of `gpt-5-codex`) |
+| `gpt-5.1-codex-mini` | medium, high (default: `medium`) |
 | `gpt-5.1` | none, low, medium, high |
 
 Clamps the plugin applies before the wire, in both native and legacy mode:
@@ -218,9 +218,6 @@ Legacy display names can still normalize. If no model is supplied, the default i
   (`--modern`) or 77 explicit selector entries (`--legacy` / added by `--full`).
   The default install writes no catalog at all — it registers the plugin and
   preserves `provider.openai`.
-- `gpt-5.4-mini`, `gpt-5-codex`, `gpt-5.1-codex`, `gpt-5.1-codex-max`, and
-  `gpt-5.1-codex-mini` are no longer shipped (retired or shut down upstream)
-  but still route if typed, and the default fallback chains rescue them.
 - `gpt-daybreak-blue-latest`, `gpt-daybreak-red-latest`, `gpt-5.6-cyber`, and
   `gpt-5.3-codex-spark` are deliberately unshipped: entitlement-gated ids would
   fail at startup for most users. Add them by hand if your workspace is
@@ -735,7 +732,7 @@ process environment. Same `"1"`-only truthy rule for booleans unless noted.
 | `CODEX_KEYCHAIN=1` | opt in to OS-native keychain account storage instead of the JSON accounts file; on Windows, Credential Manager's blob-size cap means an oversized pool is size-checked and stays on the JSON path |
 | `CODEX_AUTH_FALLBACK_UNSUPPORTED_MODEL` | legacy boolean env → `unsupportedCodexPolicy` (`1` → `fallback`, anything else → `strict`); evaluated only when neither the policy env nor the config key is set |
 | `CODEX_RETRY_ALL_UNBOUNDED=1` | remove the 10-minute interactive ceiling on `retryAllAccountsMaxWaitMs: 0`, restoring truly unbounded all-accounts-limited waits (upstream quota blocks can stretch for days) |
-| `CODEX_AUTH_FALLBACK_GPT53_TO_GPT52` | same as the `fallbackToGpt52OnUnsupportedGpt53` field (listed here because it predates the config key) |
+| `CODEX_AUTH_FALLBACK_GPT53_TO_GPT52` | same as the `fallbackToGpt52OnUnsupportedGpt53` field |
 | `CODEX_THREAD_ID` | optional correlation / prompt-cache seed attached to outbound Codex requests |
 | `CODEX_COLLABORATION_MODE` | collaboration mode hint for request shaping: `plan` or `default`; `OPENCODE_COLLABORATION_MODE` is accepted as an alias (`CODEX_` wins) |
 | `OPENCODE_CODEX_PROMPT_URL` | override the OpenCode→Codex bridge prompt catalog URL (legacy transform) |

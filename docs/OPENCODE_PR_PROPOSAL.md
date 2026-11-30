@@ -1,106 +1,31 @@
-# OpenCode PR: Merge Auth Methods from Multiple Plugins
+# OpenCode Integration Notes
 
-> **Status: upstream proposal, not this repository's code.**
->
-> This is a design note aimed at the upstream OpenCode project, kept for
-> context on why this plugin registers its auth methods the way it does. The
-> file/line references below (`auth.ts:310`, lines 326-330) describe upstream
-> OpenCode as it stood when the proposal was written and will not match current
-> upstream source. Nothing in this document describes `oc-codex-multi-auth`
-> behavior — for that, see
-> [development/ARCHITECTURE.md](development/ARCHITECTURE.md).
+This page records the current host-integration surface that `oc-codex-multi-auth` relies on. It is an integration reference, not a proposal narrative.
 
-## Problem
+## Host surfaces
 
-When multiple plugins register for the same provider (e.g., `openai`), only the first plugin's auth methods are shown. This is because `auth.ts:310` uses `.find()` which returns the first match:
+| Surface | Current behavior |
+| --- | --- |
+| OpenCode V1 provider plugin | `index.ts` exports the provider runtime and registers the request pipeline, account tools, and disposal hooks. |
+| OpenCode V1 TUI plugin | `tui.ts` renders quota status and account details beside the prompt. |
+| OpenCode V2 plugin | The same package exports a `setup` hook that adapts routing, tools, status RPC, and TUI slots without duplicating account storage. |
+| Installer | Registers package entries in OpenCode configuration and refreshes the package cache. It does not run a daemon. |
 
-```typescript
-const plugin = await Plugin.list().then((x) => x.find((x) => x.auth?.provider === provider))
+## Required contracts
+
+- Codex chat requests remain stateless: `store: false` plus `reasoning.encrypted_content`.
+- Account credentials and runtime state stay under `~/.opencode`; OpenCode-owned configuration remains under `~/.config/opencode`.
+- The OAuth callback listener uses localhost port `1455`.
+- V2 status is exposed through the plugin RPC boundary so remote TUI clients do not read credential files.
+- Model and provider catalogs remain owned by OpenCode; this package only installs optional catalog entries and adapts supported Codex chat traffic.
+
+## Compatibility checks
+
+Before changing host integration code, run:
+
+```bash
+npm run typecheck
+npx vitest run test/opencode-v2.test.ts test/opencode-v2-tui.test.ts test/tui-slot-lifecycle.test.ts
 ```
 
-Since internal plugins (like `CodexAuthPlugin`) load before external plugins, external plugins can never add auth methods to providers that have internal plugins.
-
-## Use Case
-
-Multi-account authentication plugins need to add their auth methods alongside built-in options. For example:
-- Built-in: "ChatGPT Pro/Plus" 
-- External: "ChatGPT Pro/Plus (Multi-Account)"
-
-Users should see both options when selecting OpenAI provider.
-
-## Proposed Solution
-
-Change `auth.ts` to collect and merge auth methods from ALL plugins that register for the same provider:
-
-### Current Code (auth.ts lines 310-314)
-
-```typescript
-const plugin = await Plugin.list().then((x) => x.find((x) => x.auth?.provider === provider))
-if (plugin && plugin.auth) {
-  const handled = await handlePluginAuth({ auth: plugin.auth }, provider)
-  if (handled) return
-}
-```
-
-### Proposed Code
-
-```typescript
-// Collect auth methods from ALL plugins that register for this provider
-const matchingPlugins = await Plugin.list().then((x) => 
-  x.filter((x) => x.auth?.provider === provider)
-)
-
-if (matchingPlugins.length > 0) {
-  // Merge methods from all matching plugins
-  const mergedMethods = matchingPlugins.flatMap((p) => p.auth?.methods ?? [])
-  
-  // Use the first plugin's loader (internal plugins take precedence)
-  const primaryPlugin = matchingPlugins[0]
-  
-  const handled = await handlePluginAuth(
-    { 
-      auth: {
-        ...primaryPlugin.auth!,
-        methods: mergedMethods,
-      }
-    }, 
-    provider
-  )
-  if (handled) return
-}
-```
-
-### Also update lines 326-330 (custom provider handling)
-
-```typescript
-// Same pattern for custom providers
-const customPlugins = await Plugin.list().then((x) => 
-  x.filter((x) => x.auth?.provider === provider)
-)
-if (customPlugins.length > 0) {
-  const mergedMethods = customPlugins.flatMap((p) => p.auth?.methods ?? [])
-  const primaryPlugin = customPlugins[0]
-  const handled = await handlePluginAuth(
-    { auth: { ...primaryPlugin.auth!, methods: mergedMethods } }, 
-    provider
-  )
-  if (handled) return
-}
-```
-
-## Benefits
-
-1. **Backward Compatible**: Existing behavior unchanged for providers with single plugin
-2. **Extensible**: External plugins can add auth methods to any provider
-3. **Priority Preserved**: Internal plugins' loaders still take precedence
-4. **Minimal Change**: ~10 lines changed, no new dependencies
-
-## Testing
-
-1. Install an external plugin that registers for `openai` provider
-2. Run `opencode auth login` → select "OpenAI"
-3. Verify both internal and external auth methods appear in the list
-
-## Alternative Considered
-
-Have external plugins use different provider IDs (e.g., `openai-multi`), but this requires users to manually type the provider ID via "Other", which is poor UX.
+The maintainer architecture reference is [development/ARCHITECTURE.md](development/ARCHITECTURE.md).

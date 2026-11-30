@@ -22,7 +22,7 @@ npx -y oc-codex-multi-auth@latest --modern
 `--modern` fits most setups: it registers the plugin and writes the compact
 catalog of 14 base models with 77 `--variant` presets. Use no flag to keep
 your existing `provider.openai` untouched, `--full` to also get explicit
-selector IDs, `--legacy` for older OpenCode, or `--v2` for OpenCode 2.0.16+.
+selector IDs, `--legacy` for the explicit-only catalog, or `--v2` for the OpenCode V2 adapter.
 See [Getting Started](getting-started.md).
 
 ## How do I log in?
@@ -68,13 +68,11 @@ is a placeholder and ChatGPT OAuth tokens do the real auth.
 
 ## A model I used before is gone — now what?
 
-Retired IDs still route: `gpt-5.4-mini`, `gpt-5-codex`, `gpt-5.1-codex`,
-`gpt-5.1-codex-max`, and `gpt-5.1-codex-mini` resolve through the default
-fallback chains (toward `gpt-6-sol`, `gpt-6-luna`, or the GPT-5.6 tiers).
-`gpt-5.5` retires from Codex on 2026-10-14. The Daybreak-gated tiers are
-routed but never shipped — add `gpt-daybreak-blue-latest`,
-`gpt-daybreak-red-latest`, or `gpt-5.6-cyber` by hand if your workspace has
-access. Chains and opt-outs: [Configuration](configuration.md).
+Fallback chains resolve supported aliases toward the current model families.
+The Daybreak-gated tiers are routed but not shipped — add
+`gpt-daybreak-blue-latest`, `gpt-daybreak-red-latest`, or `gpt-5.6-cyber` by
+hand if your workspace has access. Chains and opt-outs:
+[Configuration](configuration.md).
 
 ## It broke — where do I start?
 
@@ -82,14 +80,6 @@ Run `codex-doctor fix=true` inside OpenCode, or
 `oc-codex-multi-auth doctor --fix` from a shell, then sign in again with
 `opencode auth login` if it still fails. The full symptom list is in
 [Troubleshooting](troubleshooting.md).
-
-## I used the old package name — do I need to change anything?
-
-The supported name is `oc-codex-multi-auth`. Older `oc-chatgpt-multi-auth`
-entries are migration-only: the installer rewrites stale plugin entries, and
-storage migrations still read old files. Replace remaining config references
-with `oc-codex-multi-auth`. The full rename and storage-migration story is in
-[upgrade.md](upgrade.md).
 
 ## Where is the full command list?
 

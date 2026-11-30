@@ -88,10 +88,10 @@ Canonical state lives under `~/.opencode`; OpenCode config under `~/.config/open
 
 Invariants:
 
-- V1 pools migrate to V3 on load; V2-format files throw `UNKNOWN_V2_FORMAT`; versions above 3 throw `UNSUPPORTED_SCHEMA_VERSION`.
+- Account storage is validated on load and normalized to the current schema before use; unsupported or unreadable formats fail closed instead of being overwritten.
 - Mutations run under a process mutex plus a `proper-lockfile` lease on `<storage>.transaction.lock`. OAuth refresh uses a **second** lease on `<storage>.refresh.lock` because refresh tokens are single-use — `lib/storage/coordinated-refresh.ts` serializes the exchange across processes and `propagateRotationToSiblingStore` keeps the sibling store's rotation state consistent. `<storage>.lock` remains advisory collision diagnostics; `lib/storage/worktree-lock.ts` detects other live processes without blocking.
-- A refresh that succeeded upstream but could not be committed to the pool (crash, lost lease) is journaled in a `<accounts-file>.refresh.pending.<hash>` file (one per consumed token; the legacy unsuffixed `.refresh.pending` name is still replayed) beside the accounts file and applied on the next load, so a rotated refresh token is never lost to an interrupted write.
-- Keychain is opt-in (`CODEX_KEYCHAIN=1`), service `oc-codex-multi-auth`, keys `accounts:global` / `accounts:<project-storage-key>`. Migrating JSON→keychain renames the source to `<file>.migrated-to-keychain.<timestamp>-<monotonic-sequence>-<nonce>` as the rollback artifact; `deleteFlaggedFromKeychain` handles flagged entries. Keychain failures never silently delete JSON credentials.
+- A refresh that succeeded upstream but could not be committed to the pool (crash, lost lease) is journaled in a `<accounts-file>.refresh.pending.<hash>` file (one per consumed token) beside the accounts file and applied on the next load, so a rotated refresh token is never lost to an interrupted write.
+- Keychain is opt-in (`CODEX_KEYCHAIN=1`), service `oc-codex-multi-auth`, keys `accounts:global` / `accounts:<project-storage-key>`. Enabling the keychain moves the JSON source aside as a `<file>.migrated-to-keychain.*` rollback artifact; `deleteFlaggedFromKeychain` handles flagged entries. Keychain failures never silently delete JSON credentials.
 - Import supports dry-run preview and takes a pre-import backup when accounts exist.
 
 ---
@@ -182,7 +182,7 @@ With `sessionRecovery` on (default), the request path gates on the hook object a
 
 `--modern` writes `config/opencode-modern.json`: 14 base model families — `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, `gpt-5.5-fast`, `gpt-5.4-nano`, `gpt-5.1` — with 77 effective variants via OpenCode's variant picker, every entry carrying `store: false` + `reasoning.encrypted_content`. `--full` adds 77 explicit selector IDs; `--legacy` writes 77 explicit entries; the default install preserves `provider.openai`.
 
-Retired bases (`gpt-5.4-mini`; the `*-codex` ids) are absent from the templates but still routed if typed — default fallback chains rescue them, and the installer's `STALE_MANAGED_MODEL_KEYS` prunes them from existing configs. `normalizeModel()` defaults to `gpt-6-sol`.
+Unshipped model IDs can still resolve through normalization and configured fallback chains; the installer prunes managed entries that are no longer part of the shipped catalog. `normalizeModel()` defaults to `gpt-6-sol`.
 
 ---
 
@@ -218,7 +218,7 @@ docs/
 
 1. OAuth callback port `1455`, path `/auth/callback`, bound on `127.0.0.1` and `::1`.
 2. `dist/` is generated; sources are `index.ts`, `index-runtime.ts`, `tui.ts`, `tui-runtime.ts`, `lib/`, `scripts/`, `config/`, `docs/`.
-3. Canonical name `oc-codex-multi-auth`; exports `"."` and `"./tui"`. Stale `oc-chatgpt-multi-auth` entries are normalized, never duplicated.
+3. Canonical name `oc-codex-multi-auth`; exports `"."` and `"./tui"`; duplicate plugin entries are never created.
 4. `store: false` and `reasoning.encrypted_content` stay on every shipped template entry and on the wire (V1 via custom fetch, V2 via `createV2Fetch`).
 5. Account emails/tokens never appear in diagnostics, tool output, or logs; `maskEmail` routes through `lib/account-display.ts`.
 6. Keychain failures never silently delete JSON credentials.
