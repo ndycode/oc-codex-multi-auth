@@ -99,6 +99,17 @@ export function classifyCyberAccessError(status: number, errorBody: unknown): Cy
 	return undefined;
 }
 
+/** True for terminal stream errors that represent retryable upstream server failure. */
+export function isRetryableTerminalStreamError(error: {
+	message: string;
+	type?: string;
+	code?: string | number;
+}): boolean {
+	return error.code === "server_is_overloaded" ||
+		error.type === "service_unavailable_error" ||
+		(error.code === "server_error" && error.type === "server_error");
+}
+
 const MAX_PEEK_BYTES = 64 * 1024;
 
 type TerminalStreamError = Extract<ParsedSseResult, { kind: "error" }>["error"];
@@ -305,10 +316,10 @@ function findServedProgram(text: string, eof: boolean): { served: CyberAccessPro
 		const joined = payloads.join("\n");
 		if (!joined || joined === "[DONE]") continue;
 		const event = parseJson(joined);
-		const served = extractAccessProgram((event as { response?: unknown } | undefined)?.response);
-		if (served !== undefined) return { served, terminalError: undefined };
 		const terminal = typeof event === "string" ? null : processSsePayload(joined);
 		if (terminal?.kind === "error") return { served: undefined, terminalError: terminal.error };
+		const served = extractAccessProgram((event as { response?: unknown } | undefined)?.response);
+		if (served !== undefined) return { served, terminalError: undefined };
 	}
 
 	// Non-streaming Responses payloads are plain JSON rather than SSE. They may

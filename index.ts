@@ -206,6 +206,7 @@ import {
 	classifyCyberAccessError,
 	getCyberAccessPoolKey,
 	isDaybreakProgram,
+	isRetryableTerminalStreamError,
 	peekServedCyberAccessProgram,
 } from "./lib/request/helpers/cyber-access.js";
 import {
@@ -4461,13 +4462,14 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 							logWarn(
 								`Daybreak response verification failed for account ${account.index + 1}: ${runtimeMetrics.lastError}. Rotating.`,
 							);
+							const verificationErrorMessage = runtimeMetrics.lastError;
 							if (!consumeRetryBudget("server", "Daybreak response verification failure")) {
 								return new Response(
 									JSON.stringify({
 										error: {
 											type: "stream_error",
 											code: "stream_error",
-											message: runtimeMetrics.lastError,
+											message: verificationErrorMessage,
 										},
 									}),
 									{ status: 502, headers: { "content-type": "application/json; charset=utf-8" } },
@@ -4477,6 +4479,52 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 						}
 						response = peeked.response;
 						responsePeekElapsedMs = peeked.elapsedMs;
+						if (peeked.terminalError && isRetryableTerminalStreamError(peeked.terminalError)) {
+							await response.body?.cancel().catch(() => undefined);
+							accountManager.refundToken(account, modelFamily, model);
+							accountManager.recordFailure(account, modelFamily, model);
+							circuitBreaker.recordFailure();
+							account.lastSwitchReason = "rotation";
+							runtimeMetrics.failedRequests++;
+							runtimeMetrics.serverErrors++;
+							runtimeMetrics.accountRotations++;
+							runtimeMetrics.lastError = peeked.terminalError.message;
+							runtimeMetrics.lastErrorCategory = "server";
+							logWarn(
+								`Daybreak terminal server error for account ${account.index + 1}: ${peeked.terminalError.message}. Rotating.`,
+							);
+							const terminalError = peeked.terminalError;
+							if (!consumeRetryBudget("server", "Daybreak terminal server error")) {
+								return new Response(
+									JSON.stringify({
+										error: {
+											type: terminalError.type ?? "server_error",
+											code: terminalError.code ?? "server_error",
+											message: terminalError.message,
+										},
+									}),
+									{ status: 502, headers: { "content-type": "application/json; charset=utf-8" } },
+								);
+							}
+							break;
+						}
+						if (peeked.terminalError) {
+							const terminalError = peeked.terminalError;
+							runtimeMetrics.failedRequests++;
+							runtimeMetrics.lastError = terminalError.message;
+							runtimeMetrics.lastErrorCategory = "stream";
+							if (isStreaming) return response;
+							return new Response(
+								JSON.stringify({
+									error: {
+										type: terminalError.type ?? "stream_error",
+										code: terminalError.code ?? "stream_error",
+										message: terminalError.message,
+									},
+								}),
+								{ status: 502, headers: { "content-type": "application/json; charset=utf-8" } },
+							);
+						}
 						if (peeked.served === undefined && !peeked.terminalError) {
 							await response.body?.cancel().catch(() => undefined);
 							accountManager.refundToken(account, modelFamily, model);
@@ -4488,13 +4536,14 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 							runtimeMetrics.lastError = `Account ${account.index + 1} returned an unverifiable ${model} response for ${requestedCyberAccessProgram}`;
 							runtimeMetrics.lastErrorCategory = "stream";
 							logWarn(`${runtimeMetrics.lastError}. Trying the next account.`);
+							const verificationErrorMessage = runtimeMetrics.lastError;
 							if (!consumeRetryBudget("server", "Unverifiable Daybreak response")) {
 								return new Response(
 									JSON.stringify({
 										error: {
 											type: "stream_error",
 											code: "access_program_unverified",
-											message: runtimeMetrics.lastError,
+											message: verificationErrorMessage,
 										},
 									}),
 									{ status: 502, headers: { "content-type": "application/json; charset=utf-8" } },

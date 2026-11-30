@@ -689,6 +689,26 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 			expect(body.error).toMatchObject({ message: "contract error", code: "test_code" });
 		});
 
+		it("rotates a retryable terminal server error to the next account", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock
+				.mockResolvedValueOnce(new Response(
+					'data: {"type":"error","error":{"message":"overloaded","type":"server_error","code":"server_error"}}\n\n',
+					{ status: 200, headers: { "content-type": "text/event-stream" } },
+				))
+				.mockResolvedValueOnce(sse("daybreak_blue"));
+
+			const fetchPromise = sdk.fetch("https://example.com", {});
+			await vi.runAllTimersAsync();
+			const response = await fetchPromise;
+
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(response.status).toBe(200);
+		});
+
 		it("returns a model-level Daybreak refusal without trying other accounts", async () => {
 			transformState.requestedCyberAccessProgram = "daybreak_blue";
 			const sdk = await loadFetcher();

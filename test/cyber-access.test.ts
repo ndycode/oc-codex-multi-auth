@@ -162,6 +162,16 @@ describe("Daybreak pools and errors", () => {
 		await assertion;
 	});
 
+	it("classifies a nested failed response as a terminal error, not a downgrade", async () => {
+		const body = `data: ${JSON.stringify({
+			type: "response.failed",
+			response: { status: "failed", error: { message: "upstream failed", code: "test_code" } },
+		})}\n\n`;
+		const peeked = await peekServedCyberAccessProgram(new Response(body));
+		expect(peeked.served).toBeUndefined();
+		expect(peeked.terminalError).toMatchObject({ message: "upstream failed", code: "test_code" });
+	});
+
 	it("reports null for a response without access_programs", async () => {
 		const peeked = await peekServedCyberAccessProgram(new Response(
 			`data: ${JSON.stringify({ type: "response.created", response: { access_programs: null } })}\n\n`,
