@@ -21,8 +21,7 @@ import {
 } from "./rate-limits.js";
 import type { AccountStorageV3, CooldownReason, RateLimitStateV3 } from "../storage.js";
 import {
-	extractAccountEmail,
-	extractAccountId,
+	extractAccountTokenClaims,
 	extractAccountUserId,
 	sanitizeEmail,
 	shouldUpdateAccountIdFromToken,
@@ -99,6 +98,7 @@ function selectUniqueIndex(indices: number[]): number | undefined {
 
 function resolveFallbackMatches(params: {
 	accounts: StoredAccount[];
+	storedAccountUserIds: readonly (string | undefined)[];
 	refreshToken: string;
 	accountId: string | undefined;
 	accountUserId: string | undefined;
@@ -112,7 +112,7 @@ function resolveFallbackMatches(params: {
 		const account = params.accounts[index];
 		if (!account) continue;
 		if (account.refreshToken === params.refreshToken) refreshMatches.push(index);
-		const storedMemberId = getStoredAccountUserId(account);
+		const storedMemberId = params.storedAccountUserIds[index];
 		if (params.accountUserId && storedMemberId === params.accountUserId) {
 			memberMatches.push(index);
 		}
@@ -397,17 +397,24 @@ export class AccountState {
 		authFallback: OAuthAuthDetails | undefined,
 		stored: AccountStorageV3 | null | undefined,
 	): void {
-		const fallbackAccountId = extractAccountId(authFallback?.access);
-		const fallbackAccountUserId = extractAccountUserId(authFallback?.access);
-		const fallbackAccountEmail = sanitizeEmail(extractAccountEmail(authFallback?.access));
+		const fallbackClaims = extractAccountTokenClaims(authFallback?.access);
+		const fallbackAccountId = fallbackClaims.accountId;
+		const fallbackAccountUserId = fallbackClaims.accountUserId;
+		const fallbackAccountEmail = sanitizeEmail(fallbackClaims.email);
 		const fallbackOAuthScope = getAuthScope(authFallback);
 		const fallbackMissingOAuthScopes = getEnforceableMissingOAuthScopes(fallbackOAuthScope);
 
 		if (stored && stored.accounts.length > 0) {
 			const baseNow = nowMs();
+			// Decode each stored access token at most once during construction:
+			// fallback matching and record materialization both need the member id.
+			const storedAccountUserIds = stored.accounts.map((account) =>
+				getStoredAccountUserId(account),
+			);
 			const fallbackMatch = authFallback
 				? resolveFallbackMatches({
 						accounts: stored.accounts,
+						storedAccountUserIds,
 						refreshToken: authFallback.refresh,
 						accountId: fallbackAccountId,
 						accountUserId: fallbackAccountUserId,
@@ -461,8 +468,8 @@ export class AccountState {
 							? fallbackAccountId ?? account.accountId
 							: account.accountId,
 						accountUserId: matchesFallback
-							? fallbackAccountUserId ?? getStoredAccountUserId(account)
-							: getStoredAccountUserId(account),
+							? fallbackAccountUserId ?? storedAccountUserIds[index]
+							: storedAccountUserIds[index],
 						organizationId: account.organizationId,
 						accountIdSource: account.accountIdSource,
 						accountLabel: account.accountLabel,
@@ -628,6 +635,14 @@ export class AccountState {
 			...account,
 			rateLimitResetTimes: { ...account.rateLimitResetTimes },
 		}));
+	}
+
+	/**
+	 * Live read-only view for selection-only callers. Unlike a snapshot this
+	 * allocates nothing; callers must not mutate the returned accounts.
+	 */
+	getAccountsReadonly(): readonly ManagedAccount[] {
+		return this.accounts;
 	}
 
 	getSelectionExplainability(
@@ -796,8 +811,9 @@ export class AccountState {
 				auth.refresh,
 			);
 		}
-		const tokenAccountId = extractAccountId(auth.access);
-		const tokenAccountUserId = extractAccountUserId(auth.access);
+		const tokenClaims = extractAccountTokenClaims(auth.access);
+		const tokenAccountId = tokenClaims.accountId;
+		const tokenAccountUserId = tokenClaims.accountUserId;
 		if (
 			tokenAccountId &&
 			shouldUpdateAccountIdFromToken(account.accountIdSource, account.accountId)
@@ -816,7 +832,7 @@ export class AccountState {
 		) {
 			account.accountUserId = tokenAccountUserId;
 		}
-		account.email = sanitizeEmail(extractAccountEmail(auth.access)) ?? account.email;
+		account.email = sanitizeEmail(tokenClaims.email) ?? account.email;
 	}
 
 	/**

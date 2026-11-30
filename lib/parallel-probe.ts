@@ -4,9 +4,8 @@ import { createLogger } from "./logger.js";
 import {
 	getHealthTracker,
 	getTokenTracker,
-	type AccountWithMetrics,
 } from "./rotation.js";
-import { clearExpiredQuotaExhaustion, clearExpiredRateLimits, isQuotaExhausted, isRateLimitedForFamily } from "./accounts/rate-limits.js";
+import { getQuotaKey, isQuotaExhausted } from "./accounts/rate-limits.js";
 
 const log = createLogger("parallel-probe");
 
@@ -29,7 +28,7 @@ export interface ParallelProbeOptions {
 
 /**
  * Get top N candidates ranked by hybrid score WITHOUT mutating AccountManager state.
- * Uses getAccountsSnapshot() and ranks by health + tokens + freshness.
+ * Uses the manager's readonly live accounts when available and ranks by health + tokens + freshness.
  */
 export function getTopCandidates(
 	accountManager: AccountManager,
@@ -37,47 +36,56 @@ export function getTopCandidates(
 	model: string | null,
 	maxCandidates: number,
 ): ManagedAccount[] {
-	const accounts = accountManager.getAccountsSnapshot();
+	if (maxCandidates <= 0) return [];
+	// Selection is read-only: expired reset stamps already fail the `now < reset`
+	// comparison, so the old clone-then-clear snapshot work could not affect the
+	// answer. Real managers expose their live readonly array; the snapshot
+	// fallback keeps small test doubles and external implementations working.
+	const readonlySource = accountManager as AccountManager & {
+		getAccountsReadonly?: () => readonly ManagedAccount[];
+	};
+	const accounts =
+		readonlySource.getAccountsReadonly?.() ?? accountManager.getAccountsSnapshot();
 	if (accounts.length === 0) return [];
 
 	const quotaKey = model ? `${modelFamily}:${model}` : modelFamily;
+	const baseQuotaKey = getQuotaKey(modelFamily);
+	const modelQuotaKey = model ? getQuotaKey(modelFamily, model) : undefined;
 	const healthTracker = getHealthTracker();
 	const tokenTracker = getTokenTracker();
-
-	const accountsWithMetrics: (AccountWithMetrics & { account: ManagedAccount })[] = [];
+	const now = Date.now();
+	const limit = Math.floor(maxCandidates);
+	const top: Array<{ score: number; account: ManagedAccount }> = [];
 
 	for (const account of accounts) {
-		clearExpiredRateLimits(account);
-		clearExpiredQuotaExhaustion(account);
-		const isDisabled = account.enabled === false;
-		const isRateLimited = isRateLimitedForFamily(account, modelFamily, model);
-		const isCoolingDown = account.coolingDownUntil !== undefined && account.coolingDownUntil > Date.now();
-		const isQuotaBlocked = isQuotaExhausted(account);
-		const isAvailable = !isDisabled && !isRateLimited && !isCoolingDown && !isQuotaBlocked;
+		if (account.enabled === false) continue;
+		if (account.coolingDownUntil !== undefined && account.coolingDownUntil > now) continue;
+		if (isQuotaExhausted(account, now)) continue;
 
-		accountsWithMetrics.push({
-			index: account.index,
-			isAvailable,
-			lastUsed: account.lastUsed,
-			account,
-		});
+		const resetTimes = account.rateLimitResetTimes;
+		const modelReset = modelQuotaKey ? resetTimes[modelQuotaKey] : undefined;
+		if (modelReset !== undefined && now < modelReset) continue;
+		const baseReset = resetTimes[baseQuotaKey];
+		if (baseReset !== undefined && now < baseReset) continue;
+
+		const health = healthTracker.getScore(account.index, quotaKey);
+		const tokens = tokenTracker.getTokens(account.index, quotaKey);
+		const hoursSinceUsed = (now - account.lastUsed) / (1000 * 60 * 60);
+		const score = health * 2 + tokens * 5 + hoursSinceUsed * 2.0;
+
+		// maxCandidates is normally one or two. Inserting only winners preserves
+		// the old stable descending sort order without allocating metric objects,
+		// an availability array, a scored array, or a full O(n log n) sort.
+		let position = top.length;
+		while (position > 0 && (top[position - 1]?.score ?? -Infinity) < score) {
+			position -= 1;
+		}
+		if (position >= limit) continue;
+		top.splice(position, 0, { score, account });
+		if (top.length > limit) top.pop();
 	}
 
-	const available = accountsWithMetrics.filter((a) => a.isAvailable);
-	if (available.length === 0) return [];
-
-	const now = Date.now();
-	const scored = available.map((a) => {
-		const health = healthTracker.getScore(a.index, quotaKey);
-		const tokens = tokenTracker.getTokens(a.index, quotaKey);
-		const hoursSinceUsed = (now - a.lastUsed) / (1000 * 60 * 60);
-		const score = health * 2 + tokens * 5 + hoursSinceUsed * 2.0;
-		return { ...a, score };
-	});
-
-	scored.sort((a, b) => b.score - a.score);
-
-	return scored.slice(0, maxCandidates).map((s) => s.account);
+	return top.map((entry) => entry.account);
 }
 
 interface ProbeOutcome<T> {

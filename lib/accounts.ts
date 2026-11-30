@@ -137,6 +137,11 @@ export class AccountManager {
 		return this.state.getAccountsSnapshot();
 	}
 
+	/** Live read-only view for selection-only callers; do not mutate. */
+	getAccountsReadonly(): readonly ManagedAccount[] {
+		return this.state.getAccountsReadonly();
+	}
+
 	/** The live account at this index, for a caller that chose it from the selection explainability. */
 	getAccountAt(index: number): ManagedAccount | null {
 		return this.state.accounts[index] ?? null;

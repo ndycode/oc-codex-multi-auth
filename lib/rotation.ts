@@ -78,12 +78,70 @@ interface HealthEntry {
   consecutiveFailures: number;
 }
 
+const ROTATION_KEY_CACHE_QUOTA_LIMIT = 64;
+const ROTATION_KEY_CACHE_INDEX_LIMIT = 256;
+
+function deleteOldestMapKey<K, V>(map: Map<K, V>): void {
+  const oldest = map.keys().next();
+  if (!oldest.done) map.delete(oldest.value);
+}
+
+/**
+ * Bounded memoization for rotation lookup keys.
+ *
+ * The maps these keys index can legitimately hold state for every pair, but
+ * merely reading a missing pair must not retain strings forever. Keep the hot
+ * bounded working set only: eviction never changes behavior because the key is
+ * deterministic and can be rebuilt on the next lookup.
+ */
+class BoundedRotationKeyCache {
+  private readonly byQuota = new Map<string | undefined, Map<number, string>>();
+
+  get(accountIndex: number, quotaKey?: string): string {
+    let byIndex = this.byQuota.get(quotaKey);
+    if (!byIndex) {
+      if (this.byQuota.size >= ROTATION_KEY_CACHE_QUOTA_LIMIT) {
+        deleteOldestMapKey(this.byQuota);
+      }
+      byIndex = new Map();
+      this.byQuota.set(quotaKey, byIndex);
+    }
+    let key = byIndex.get(accountIndex);
+    if (!key) {
+      if (byIndex.size >= ROTATION_KEY_CACHE_INDEX_LIMIT) {
+        deleteOldestMapKey(byIndex);
+      }
+      key = quotaKey ? `${accountIndex}:${quotaKey}` : `${accountIndex}`;
+      byIndex.set(accountIndex, key);
+    }
+    return key;
+  }
+
+  delete(accountIndex: number, quotaKey?: string): void {
+    const byIndex = this.byQuota.get(quotaKey);
+    if (!byIndex) return;
+    byIndex.delete(accountIndex);
+    if (byIndex.size === 0) this.byQuota.delete(quotaKey);
+  }
+
+  clear(): void {
+    this.byQuota.clear();
+  }
+
+  size(): number {
+    let total = 0;
+    for (const byIndex of this.byQuota.values()) total += byIndex.size;
+    return total;
+  }
+}
+
 /**
  * Tracks health scores for accounts to prioritize healthy accounts.
  * Accounts with higher health scores are preferred for selection.
  */
 export class HealthScoreTracker {
   private entries: Map<string, HealthEntry> = new Map();
+  private readonly keyCache = new BoundedRotationKeyCache();
   private config: HealthScoreConfig;
 
   constructor(config: Partial<HealthScoreConfig> = {}) {
@@ -91,7 +149,10 @@ export class HealthScoreTracker {
   }
 
   private getKey(accountIndex: number, quotaKey?: string): string {
-    return quotaKey ? `${accountIndex}:${quotaKey}` : `${accountIndex}`;
+    // Rotation evaluates every account against the same quota key once per
+    // selection. Reusing those bounded key strings avoids most selector
+    // allocation; eviction is safe because the key is deterministic.
+    return this.keyCache.get(accountIndex, quotaKey);
   }
 
   private applyPassiveRecovery(entry: HealthEntry): number {
@@ -156,8 +217,9 @@ export class HealthScoreTracker {
   }
 
   reset(accountIndex: number, quotaKey?: string): void {
-    const key = this.getKey(accountIndex, quotaKey);
+    const key = quotaKey ? `${accountIndex}:${quotaKey}` : `${accountIndex}`;
     this.entries.delete(key);
+    this.keyCache.delete(accountIndex, quotaKey);
   }
 
   /**
@@ -173,6 +235,12 @@ export class HealthScoreTracker {
 
   clear(): void {
     this.entries.clear();
+    this.keyCache.clear();
+  }
+
+  /** Cache size exposed only for focused regression tests. */
+  keyCacheSizeForTests(): number {
+    return this.keyCache.size();
   }
 }
 
@@ -206,6 +274,7 @@ interface TokenBucketEntry {
  */
 export class TokenBucketTracker {
   private buckets: Map<string, TokenBucketEntry> = new Map();
+  private readonly keyCache = new BoundedRotationKeyCache();
   private config: TokenBucketConfig;
 
   constructor(config: Partial<TokenBucketConfig> = {}) {
@@ -213,7 +282,10 @@ export class TokenBucketTracker {
   }
 
   private getKey(accountIndex: number, quotaKey?: string): string {
-    return quotaKey ? `${accountIndex}:${quotaKey}` : `${accountIndex}`;
+    // Rotation evaluates every account against the same quota key once per
+    // selection. Reusing those bounded key strings avoids most selector
+    // allocation; eviction is safe because the key is deterministic.
+    return this.keyCache.get(accountIndex, quotaKey);
   }
 
   private refillTokens(entry: TokenBucketEntry): number {
@@ -333,8 +405,9 @@ export class TokenBucketTracker {
   }
 
   reset(accountIndex: number, quotaKey?: string): void {
-    const key = this.getKey(accountIndex, quotaKey);
+    const key = quotaKey ? `${accountIndex}:${quotaKey}` : `${accountIndex}`;
     this.buckets.delete(key);
+    this.keyCache.delete(accountIndex, quotaKey);
   }
 
   /**
@@ -347,6 +420,12 @@ export class TokenBucketTracker {
 
   clear(): void {
     this.buckets.clear();
+    this.keyCache.clear();
+  }
+
+  /** Cache size exposed only for focused regression tests. */
+  keyCacheSizeForTests(): number {
+    return this.keyCache.size();
   }
 }
 
@@ -397,62 +476,74 @@ export function selectHybridAccount(
   config: Partial<HybridSelectionConfig> = {},
   options: HybridSelectionOptions = {},
 ): AccountWithMetrics | null {
-  const cfg = { ...DEFAULT_HYBRID_SELECTION_CONFIG, ...config };
-  const available = accounts.filter((a) => a.isAvailable);
+  const healthWeight = config.healthWeight ?? DEFAULT_HYBRID_SELECTION_CONFIG.healthWeight;
+  const tokenWeight = config.tokenWeight ?? DEFAULT_HYBRID_SELECTION_CONFIG.tokenWeight;
+  const freshnessWeight = config.freshnessWeight ?? DEFAULT_HYBRID_SELECTION_CONFIG.freshnessWeight;
 
-  if (available.length === 0) {
-    if (accounts.length === 0) return null;
-    let leastRecentlyUsed: AccountWithMetrics | null = null;
-    let oldestTime = Infinity;
-    for (const account of accounts) {
-      if (account.lastUsed < oldestTime) {
-        oldestTime = account.lastUsed;
-        leastRecentlyUsed = account;
-      }
+  // Scan availability without materializing a filtered candidate array. Large
+  // pools call this once per retry/probe; the array and per-account key strings
+  // used to dominate selector allocation even though the result is one account.
+  let availableCount = 0;
+  let onlyAvailable: AccountWithMetrics | null = null;
+  let leastRecentlyUsed: AccountWithMetrics | null = null;
+  let oldestTime = Infinity;
+  for (const account of accounts) {
+    if (account.isAvailable) {
+      availableCount += 1;
+      onlyAvailable = account;
     }
-    return leastRecentlyUsed;
+    if (account.lastUsed < oldestTime) {
+      oldestTime = account.lastUsed;
+      leastRecentlyUsed = account;
+    }
   }
-  // istanbul ignore next -- defensive: available[0] always exists when length === 1
-  if (available.length === 1) return available[0] ?? null;
+
+  if (availableCount === 0) {
+    return accounts.length === 0 ? null : leastRecentlyUsed;
+  }
+  if (availableCount === 1) return onlyAvailable;
 
   const now = Date.now();
   let bestAccount: AccountWithMetrics | null = null;
   let bestScore = -Infinity;
+  let bestHealth = 0;
+  let bestTokens = 0;
 
   // PID offset: distribute account selection across parallel processes
   // Each process gets a small deterministic bonus based on its PID
   const pidBonus = options.pidOffsetEnabled ? (process.pid % 100) * 0.01 : 0;
 
-  for (const account of available) {
+  for (const account of accounts) {
+    if (!account.isAvailable) continue;
     const health = healthTracker.getScore(account.index, quotaKey);
     const tokens = tokenTracker.getTokens(account.index, quotaKey);
     const hoursSinceUsed = (now - account.lastUsed) / (1000 * 60 * 60);
 
     let score =
-      health * cfg.healthWeight +
-      tokens * cfg.tokenWeight +
-      hoursSinceUsed * cfg.freshnessWeight;
+      health * healthWeight +
+      tokens * tokenWeight +
+      hoursSinceUsed * freshnessWeight;
 
     // PID-based offset distributes selection across parallel agents
     if (options.pidOffsetEnabled) {
-      score += ((account.index * 0.131 + pidBonus) % 1) * cfg.freshnessWeight * 0.1;
+      score += ((account.index * 0.131 + pidBonus) % 1) * freshnessWeight * 0.1;
     }
 
     if (score > bestScore) {
       bestScore = score;
       bestAccount = account;
+      bestHealth = health;
+      bestTokens = tokens;
     }
   }
 
-  if (bestAccount && available.length > 1) {
-    const health = healthTracker.getScore(bestAccount.index, quotaKey);
-    const tokens = tokenTracker.getTokens(bestAccount.index, quotaKey);
+  if (bestAccount) {
     log.debug("Selected account", {
       index: bestAccount.index,
-      health: Math.round(health),
-      tokens: Math.round(tokens),
+      health: Math.round(bestHealth),
+      tokens: Math.round(bestTokens),
       score: Math.round(bestScore),
-      candidateCount: available.length,
+      candidateCount: availableCount,
     });
   }
 

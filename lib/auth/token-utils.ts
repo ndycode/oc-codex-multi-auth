@@ -514,6 +514,44 @@ export function selectBestAccountCandidate(
 }
 
 /**
+ * Extracts the account claims account-state construction needs in a single
+ * JWT decode. Access tokens are immutable, but decoding the same token once
+ * per caller (id, user id, and email separately) dominated large-pool
+ * construction on warm startup.
+ */
+export function extractAccountTokenClaims(accessToken?: string): {
+	accountId?: string;
+	accountUserId?: string;
+	email?: string;
+} {
+	if (!accessToken) return {};
+	const decoded = decodeJWT(accessToken);
+	const nested = decoded?.[JWT_CLAIM_PATH] as Record<string, unknown> | undefined;
+	const profile = decoded?.[JWT_PROFILE_CLAIM_PATH] as
+		| Record<string, unknown>
+		| undefined;
+
+	const accountId = nested?.chatgpt_account_id;
+	const accountUserId = nested?.chatgpt_account_user_id;
+	const emailCandidate =
+		nested?.email ??
+		nested?.chatgpt_user_email ??
+		profile?.email ??
+		decoded?.email ??
+		decoded?.preferred_username;
+
+	return {
+		accountId:
+			typeof accountId === "string" && accountId.trim() ? accountId : undefined,
+		accountUserId:
+			typeof accountUserId === "string" && accountUserId.trim()
+				? accountUserId.trim()
+				: undefined,
+		email: sanitizeClaimEmail(emailCandidate),
+	};
+}
+
+/**
  * Extracts the ChatGPT account ID from a JWT access token.
  * @param accessToken - JWT access token from OAuth flow
  * @returns Account ID string or undefined if not found
