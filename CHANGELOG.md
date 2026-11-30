@@ -245,6 +245,11 @@ Local token-bucket depletion no longer leaks into persisted, cross-process state
 `rotationStrategy` config (env `CODEX_AUTH_ROTATION_STRATEGY`) picks the account load-balancing algorithm: `hybrid` (default), `sticky` (drain one account first, then move to the next), or `round-robin`.
 [Full notes](docs/releases/v6.4.0.md).
 
+## [6.3.4] - 2026-06-19
+
+`codex-doctor --fix` now clears stale `auth-failure`/`network-error` cooldowns and stale `rateLimitResetTimes` so a dark account pool recovers without hand-editing JSON. This only happens on an explicit `codex-doctor --fix`, not automatically in the request path.
+[Full notes](docs/releases/v6.3.4.md).
+
 ## [6.3.3] - 2026-06-17
 
 A stored account whose token is invalidated server-side (HTTP 401) is now treated as an account-health failure: the token refunds, the refresh-token group cools down (or is removed past `MAX_AUTH_FAILURES_BEFORE_REMOVAL`), and the request rotates to the next healthy account.
@@ -254,6 +259,31 @@ A stored account whose token is invalidated server-side (HTTP 401) is now treate
 
 `gpt-5.3-codex-spark`, `gpt-5.3-codex`, and `gpt-5.2-codex` are no longer collapsed to `gpt-5-codex` before sending requests, so accounts without the base model stop getting `model_not_supported_with_chatgpt_account`.
 [Full notes](docs/releases/v6.3.2.md).
+
+## [6.3.1] - 2026-06-06
+
+Bumped `hono` from 4.12.18 to 4.12.23, fixing four moderate advisories (GHSA-f577-qrjj-4474, GHSA-3hrh-pfw6-9m5x, GHSA-xrhx-7g5j-rcj5, GHSA-2gcr-mfcq-wcc3). `npm audit --omit=dev` now reports 0 vulnerabilities.
+[Full notes](docs/releases/v6.3.1.md).
+
+## [6.3.0] - 2026-06-06
+
+Account emails are now masked across all display surfaces (commands, the auth menu, delete/refresh confirmations, the login menu, the account picker, rotation/auth-failure messages), not just the TUI. Raw emails stay only in opt-in `--includeSensitive` JSON.
+[Full notes](docs/releases/v6.3.0.md).
+
+## [6.2.0] - 2026-05-30
+
+TUI email masking (opt-in): config keys `maskEmail`, `maskEmailInQuotaDetails`, env overrides `CODEX_TUI_MASK_EMAIL`, `CODEX_TUI_MASK_EMAIL_DETAILS`. Both default off.
+[Full notes](docs/releases/v6.2.0.md).
+
+## [6.1.10] - 2026-05-21
+
+Added marketplace-ready plugin icon metadata (`.codex-plugin/plugin.json` `interface.composerIcon`) and a packaged `assets/icon.svg` for Codex marketplace display.
+[Full notes](docs/releases/v6.1.10.md).
+
+## [6.1.9] - 2026-05-11
+
+Legacy Codex selectors like `gpt-5.2-codex`, `gpt-5.3-codex`, and Spark now recover from entitlement-gated `gpt-5-codex` responses by falling back through the GPT-5.4 family.
+[Full notes](docs/releases/v6.1.9.md).
 
 ## [6.1.8] - 2026-04-29
 
@@ -305,10 +335,35 @@ GPT-5.5 2026-04-23 release presets in the shipped OpenCode config templates.
 Beginner commands: `codex-help`, `codex-setup` (with a wizard), `codex-doctor fix`, and `codex-next` for guided setup and recovery.
 [Full notes](docs/releases/v6.0.0.md).
 
+## [5.4.9] - 2026-03-24
+
+The installer now defaults to a merged full model catalog, covering both modern and legacy presets without hand-editing `opencode.json`. `--modern` and `--legacy` still work as explicit opt-outs.
+[Full notes](docs/releases/v5.4.9.md).
+
 ## [5.4.8] - 2026-03-24
 
 Read-only Codex ops commands (status, metrics, dashboard, doctor) now support `format="json"` for automation.
 [Full notes](docs/releases/v5.4.8.md).
+
+## [5.4.7] - 2026-03-22
+
+Config metadata refreshed for the GPT-5.4 family and Codex models, including current context-window values and new GPT-5.4 Pro/Nano entries.
+[Full notes](docs/releases/v5.4.7.md).
+
+## [5.4.6] - 2026-03-19
+
+A `deactivated_workspace` response now removes and flags only that dead workspace, not healthy sibling accounts sharing the same user or refresh token.
+[Full notes](docs/releases/v5.4.6.md).
+
+## [5.4.5] - 2026-03-18
+
+First-class `gpt-5.4-mini` support: model normalization, prompt routing, config templates, and docs, while keeping legacy `gpt-5-mini` / `gpt-5-nano` aliases working the same as before.
+[Full notes](docs/releases/v5.4.5.md).
+
+## [5.4.4] - 2026-03-08
+
+`codex-limits` now times out cleanly on hung usage fetches instead of hanging, with capped and redacted error output.
+[Full notes](docs/releases/v5.4.4.md).
 
 ## [5.4.3] - 2026-03-06
 
@@ -320,10 +375,35 @@ Dated snapshot IDs `gpt-5.4-2026-03-05*` and `gpt-5.4-pro-2026-03-05*` (includin
 `gpt-5.4` and optional `gpt-5.4-pro` are now supported, with normalization and request-transform coverage.
 [Full notes](docs/releases/v5.4.2.md).
 
+## [5.4.1] - 2026-03-02
+
+When a grouped auth-refresh failure removes no accounts, the live accounts now get a refresh-token-scoped cooldown instead.
+[Full notes](docs/releases/v5.4.1.md).
+
 ## [5.4.0] - 2026-02-28
 
 Org-scoped account matching and dedupe now check account ID too, so distinct workspaces in the same org no longer get merged together.
 [Full notes](docs/releases/v5.4.0.md).
+
+## [5.3.4] - 2026-02-26
+
+Beginner-friendly guided flows for account management, auth, and backup/import/export, with safety guardrails.
+[Full notes](docs/releases/v5.3.4.md).
+
+## [5.3.3] - 2026-02-24
+
+Accounts sharing a refresh token now collapse into one canonical entry, with stable active-account selection after dedupe.
+[Full notes](docs/releases/v5.3.3.md).
+
+## [5.3.2] - 2026-02-24
+
+Codex prompt rules and the OpenCode bridge now use the tool names your runtime actually provides (`patch`, `apply_patch`, `edit`) instead of remapping them.
+[Full notes](docs/releases/v5.3.2.md).
+
+## [5.3.1] - 2026-02-23
+
+Stored Codex accounts are now used even when the host's own auth isn't OAuth, instead of silently falling back to API-key-only mode.
+[Full notes](docs/releases/v5.3.1.md).
 
 ## [5.3.0] - 2026-02-22
 
@@ -334,6 +414,11 @@ OAuth workspace candidates are now kept as distinct accounts, so multi-workspace
 
 Request handling now defaults to `native` mode, keeping OpenCode's own tool/payload shapes instead of Codex-style rewrites. Set `requestTransformMode: "legacy"` (or `CODEX_AUTH_REQUEST_TRANSFORM_MODE=legacy`) for the old behavior.
 [Full notes](docs/releases/v5.2.3.md).
+
+## [5.2.2] - 2026-02-20
+
+Bridge/remap prompts now only let the model call tools that actually exist in the active schema, removing bad cross-environment assumptions.
+[Full notes](docs/releases/v5.2.2.md).
 
 ## [5.2.1] - 2026-02-20
 
@@ -435,15 +520,15 @@ Per-project accounts: each project now gets its own account storage, so no more 
 New `CODEX_AUTH_ACCOUNT_ID` env var to force a specific workspace ID (non-interactive login).
 [Full notes](docs/releases/v4.9.7.md).
 
-## [4.9.6] - 2026-01-27
-
-TUI auth gating: non-tty/UI auth attempts now return a clear instruction to run `opencode auth login` in a terminal shell.
-[Full notes](docs/releases/v4.9.6.md).
-
 ## [4.9.5] - 2026-01-28
 
 Account error handling: fixed an infinite retry loop when an account doesn't have access to Codex models. `usage_not_included` errors now return a 403 Forbidden with a clear message ("This model is not included in your ChatGPT subscription") instead of being treated as a rate limit and rotated through forever.
 [Full notes](docs/releases/v4.9.5.md).
+
+## [4.9.6] - 2026-01-27
+
+TUI auth gating: non-tty/UI auth attempts now return a clear instruction to run `opencode auth login` in a terminal shell.
+[Full notes](docs/releases/v4.9.6.md).
 
 ## [4.9.4] - 2026-01-27
 
