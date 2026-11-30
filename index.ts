@@ -3282,8 +3282,19 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 							modelEntitlements.isUnsupported(getCreditsAccountKey(candidate), poolModel);
 						daybreakUnsupportedAccountIndices.clear();
 						if (daybreakRequested) {
-							for (const candidate of accountManager.getAccountsSnapshot()) {
-								if (isKnownUnsupported(candidate)) daybreakUnsupportedAccountIndices.add(candidate.index);
+							const scopedEnabledAccounts = accountManager.getAccountsSnapshot().filter((candidate) =>
+								candidate.enabled !== false && (!strictAccountPool || isPoolMember(candidate.index)),
+							);
+							// Cached entitlement denials are advisory: selection may retry them when
+							// no potentially eligible account remains. Exclude them from availability
+							// waits only while another in-scope account can still serve Daybreak.
+							const hasPotentiallyEligibleCandidate = scopedEnabledAccounts.some((candidate) =>
+								!isKnownUnsupported(candidate),
+							);
+							if (hasPotentiallyEligibleCandidate) {
+								for (const candidate of scopedEnabledAccounts) {
+									if (isKnownUnsupported(candidate)) daybreakUnsupportedAccountIndices.add(candidate.index);
+								}
 							}
 						}
 
@@ -4138,6 +4149,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 			const unsupportedModelInfo = getUnsupportedCodexModelInfo(errorBody);
 			if (unsupportedModelInfo.isUnsupported) {
 				unsupportedAccountKeys.add(getAccountDiagnosticsKey(account));
+				if (daybreakRequested) daybreakUnsupportedAccountIndices.add(account.index);
 				if (poolModel) modelEntitlements.markUnsupported(getCreditsAccountKey(account), poolModel);
 			}
 			const hasRemainingAccounts = attempted.size < Math.max(1, accountCount);
