@@ -87,7 +87,7 @@ opencode service restart
 opencode auth login   # OpenAI -> Codex OAuth (Add account — ChatGPT Plus/Pro)
 ```
 
-`--v2` writes a `plugins` entry only — no model catalog — and does not rewrite an existing V1 `plugin` entry or `opencode.jsonc` (edit the JSONC `plugins` list by hand instead). In V2, tool names normalize to `codex_list`, `codex_switch`, and so on; `/codex-accounts` and the **Codex accounts** palette command list the pool, and **Codex quota details** shows quota. See [Troubleshooting](docs/troubleshooting.md) for V2-specific issues.
+`--v2` writes only a `plugins` entry and no model catalog. It refuses to run when `opencode.jsonc` exists or when `opencode.json` still has V1 `plugin` registrations; edit the JSONC `plugins` list by hand or move/remove the V1 registrations yourself, then rerun the installer. In V2, tool names normalize to `codex_list`, `codex_switch`, and so on; `/codex-accounts` and the **Codex accounts** palette command list the pool, and **Codex quota details** shows quota. See [Troubleshooting](docs/troubleshooting.md) for V2-specific issues.
 
 ### Subscription image generation
 

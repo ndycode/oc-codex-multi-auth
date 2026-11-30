@@ -26,7 +26,7 @@ npx -y oc-codex-multi-auth@latest update
 - Account pools live under `~/.opencode` with restrictive local file permissions.
 - Credential writes use temporary files, flush, atomic rename, and parent-directory synchronization.
 - `CODEX_KEYCHAIN=1` stores the account pool in the operating-system keychain. JSON rollback artifacts may remain until explicitly removed.
-- Diagnostics and tool output redact account identifiers by default. Do not pass `--include-sensitive` or enable body logging in shared environments.
+- Logs and diagnostics redact credentials and email-like values, but human-facing tool and CLI text can show full account emails unless `maskEmail` is enabled. Enable `maskEmail` (`CODEX_TUI_MASK_EMAIL=1`) before sharing text output or screenshots. Do not pass `--include-sensitive` or enable body logging in shared environments.
 - `CODEX_PLUGIN_LOG_BODIES=1` can expose prompts, responses, and credential-bearing headers. Use it only for local debugging and delete the logs afterward.
 - OAuth uses the registered loopback callback on port `1455`. Keep that port limited to local traffic.
 

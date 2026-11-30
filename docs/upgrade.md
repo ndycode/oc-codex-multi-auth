@@ -39,7 +39,7 @@ npx -y oc-codex-multi-auth@latest --legacy  # V1 registration plus explicit-only
 npx -y oc-codex-multi-auth@latest --v2      # OpenCode V2 plugin registration
 ```
 
-`--v2` writes only the V2 `plugins` entry. It does not rewrite a V1 `plugin` entry or an `opencode.jsonc` file.
+`--v2` writes only the V2 `plugins` entry. It refuses to run when `opencode.jsonc` exists or when `opencode.json` still has V1 `plugin` registrations. Edit the JSONC `plugins` list by hand or move/remove the V1 registrations yourself, then rerun the installer.
 
 ## Move between global and per-project pools
 
