@@ -433,6 +433,7 @@ describe("clock audit", () => {
 			// treats "-1" as a year/month fragment in V8. A malformed header must
 			// not invent a decades-old reset stamp.
 			expect(parseQuotaResetAtMs(headers({ [`${P}-reset-at`]: "-1" }), P, T0)).toBeUndefined();
+			expect(parseQuotaResetAtMs(headers({ [`${P}-reset-at`]: "+1" }), P, T0)).toBeUndefined();
 			const h = headers({
 				[`${P}-used-percent`]: "100",
 				[`${P}-window-minutes`]: "300",
