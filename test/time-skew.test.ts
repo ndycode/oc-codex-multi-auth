@@ -68,6 +68,7 @@ import {
 	acquireOrDetectLock,
 	releaseLock,
 	__resetWorktreeLockForTests,
+	FUTURE_LOCK_TOLERANCE_MS,
 } from "../lib/storage/worktree-lock.js";
 import {
 	transitionQuotaState,
@@ -318,6 +319,7 @@ describe("clock audit", () => {
 			const insideDefault = makeAccount({ expires: T0 + 4 * 60_000 });
 			expect(shouldRefreshProactively(insideDefault, Number.NaN)).toBe(true);
 			expect(shouldRefreshProactively(insideDefault, Number.POSITIVE_INFINITY)).toBe(true);
+			expect(shouldRefreshProactively(insideDefault, Number.NEGATIVE_INFINITY)).toBe(true);
 		});
 
 		it("AUDIT QUIRK: getTimeUntilExpiry propagates NaN for non-finite expires (proactive-refresh.ts:76-81)", () => {
@@ -949,6 +951,18 @@ describe("clock audit", () => {
 			await writeForeignLock(new Date(T0 + 30 * 60_000));
 			const result = await acquireOrDetectLock(storagePath);
 			expect(result.acquired).toBe(false);
+		});
+
+		it("PROVEN: foreign-host lock exactly at the future-skew tolerance remains live", async () => {
+			await writeForeignLock(new Date(T0 + FUTURE_LOCK_TOLERANCE_MS));
+			const result = await acquireOrDetectLock(storagePath);
+			expect(result.acquired).toBe(false);
+		});
+
+		it("PROVEN: foreign-host lock one millisecond beyond the tolerance is reclaimed", async () => {
+			await writeForeignLock(new Date(T0 + FUTURE_LOCK_TOLERANCE_MS + 1));
+			const result = await acquireOrDetectLock(storagePath);
+			expect(result.acquired).toBe(true);
 		});
 
 		it("PROVEN: same-host dead-PID lock is reclaimed regardless of timestamp", async () => {
