@@ -131,6 +131,11 @@ export function parseQuotaResetAtMs(
 		}
 		return undefined;
 	}
+	// `Date.parse` accepts implementation-specific numeric fragments: `-1`
+	// becomes a date in year 2001 in V8 rather than a malformed header. Signed
+	// digit strings are neither valid epoch stamps here nor complete ISO dates,
+	// so reject them before the lenient fallback can invent a reset time.
+	if (/^[+-]?\d+$/.test(trimmed)) return undefined;
 
 	const parsedDate = Date.parse(trimmed);
 	return Number.isFinite(parsedDate)
