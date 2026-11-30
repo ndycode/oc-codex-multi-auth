@@ -9,7 +9,7 @@ The complete documentation set for `oc-codex-multi-auth`. New here? Read [index.
 - [tools-and-cli.md](tools-and-cli.md) — all 25 `codex-*` tools and the standalone commands
 - [configuration.md](configuration.md) — plugin config keys and environment variables
 - [plan-allotments.md](plan-allotments.md) — how plan weights shape the pool quota total
-- [upgrade.md](upgrade.md) — version upgrades and retired-name migration
+- [upgrade.md](upgrade.md) — updating, install modes, and removal
 - [troubleshooting.md](troubleshooting.md) — symptom-by-symptom fixes
 - [faq.md](faq.md) — short answers
 - [privacy.md](privacy.md) — what is stored and where
@@ -28,6 +28,5 @@ The complete documentation set for `oc-codex-multi-auth`. New here? Read [index.
 ## Elsewhere
 
 - [README](../README.md) — the landing page and 60-second start
-- [CHANGELOG](../CHANGELOG.md) — release history
 - [SECURITY](../SECURITY.md) — reporting and support policy
 - [CONTRIBUTING](../CONTRIBUTING.md) — how to contribute

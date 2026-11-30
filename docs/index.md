@@ -45,6 +45,6 @@ oc-codex-multi-auth limits          # usage windows across the pool
 | Tour the 25 tools and the CLI | [tools-and-cli.md](tools-and-cli.md) |
 | Understand the components and request flow | [architecture.md](architecture.md) |
 | Change settings or environment overrides | [configuration.md](configuration.md) |
-| Upgrade from an older name or release | [upgrade.md](upgrade.md) |
+| Update or remove the plugin | [upgrade.md](upgrade.md) |
 | Recover from a problem | [troubleshooting.md](troubleshooting.md) |
 | Browse the full doc set | [README.md](README.md) — the complete portal |

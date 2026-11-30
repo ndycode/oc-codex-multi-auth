@@ -25,7 +25,7 @@ model families with 77 variants selectable through `--variant`. Alternatives:
 | --- | --- |
 | (none) | OpenCode already supplies the model entries you need; registers the plugin only |
 | `--full` | You also want explicit selector IDs such as `openai/gpt-5.5-medium` |
-| `--legacy` | Older OpenCode that needs explicit-only entries |
+| `--legacy` | Explicit-only catalog entries |
 | `--v2` | OpenCode 2.0.16+ — see [README V2 section](../README.md#opencode-v2) |
 | `--dry-run` | Preview the changes first |
 
@@ -118,6 +118,6 @@ responses-lite request shape. The shipped templates in
 
 - [tools-and-cli.md](tools-and-cli.md) — the 25 `codex-*` tools and standalone commands
 - [configuration.md](configuration.md) — plugin config keys and env overrides
-- [upgrade.md](upgrade.md) — package renames and storage migration
+- [upgrade.md](upgrade.md) — updating, changing install mode, and removal
 - [troubleshooting.md](troubleshooting.md) — when something breaks
 - [faq.md](faq.md) — short answers

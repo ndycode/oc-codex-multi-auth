@@ -65,7 +65,7 @@ Use short sections and scan-friendly tables where they improve clarity. Simple A
 2. The in-session surface is the 25 `codex-*` tool names — always lowercase with the `codex-` prefix (`codex-status`, not `Codex Status`). OpenCode V2 normalizes them to `codex_status` form inside the host; describe that normalization only where V2 behavior is the topic.
 3. Canonical runtime state root is `~/.opencode`; OpenCode host config lives under `~/.config/opencode`, and the OAuth host token at `~/.local/share/opencode/auth.json` (`$XDG_DATA_HOME/opencode/auth.json`).
 4. OpenCode compatibility claims: the V1 plugin supports OpenCode 1.18.29+; the V2 adapter requires OpenCode 2.0.16+.
-5. Retired package names (`oc-chatgpt-multi-auth`, `opencode-openai-codex-auth-*`) belong only in migration and rename-history contexts (`README.md` callout, `upgrade.md`, `faq.md`, `troubleshooting.md`, `CHANGELOG.md` history).
+5. Use only the canonical package name `oc-codex-multi-auth` in current documentation.
 6. Keep tool names and flags aligned with `lib/tools/` and the standalone CLI help in `scripts/install-oc-codex-multi-auth-core.js` — the parity test derives catalog counts and auth labels from source.
 7. Account numbering: in-session tool inputs and tool JSON `index`/`activeIndex` are 1-based; standalone CLI `[N]` labels and `--json` `index` are raw 0-based storage positions. Document this distinction wherever numbering is mentioned.
 
@@ -75,10 +75,10 @@ Use short sections and scan-friendly tables where they improve clarity. Simple A
 
 1. Behavior changes must update docs and tests together.
 2. New tools, config keys, or environment variables must be reflected in `docs/tools-and-cli.md`, `docs/configuration.md`, or `docs/development/CONFIG_FIELDS.md` — the parity test extracts documented names and checks them against source.
-3. Migration-impacting changes must update `docs/upgrade.md`.
+3. Install, update, or removal changes must update `docs/upgrade.md`.
 4. Governance-impacting changes must review `SECURITY.md` and `CONTRIBUTING.md`.
 5. Keep PR/issue templates aligned with validation gates.
-6. Historical snapshots (archived plans, dated audits) are append-only; correct them with new artifacts, not rewrites.
+6. Keep documentation current-state; move implementation details into maintainer references instead of preserving narratives.
 
 ---
 
@@ -88,7 +88,6 @@ Avoid:
 
 - non-runnable command snippets
 - conflicting path guidance across docs
-- legacy-name-first onboarding language
 - undocumented behavior drift between runtime and docs
 - absolute claims about advisory behavior (health scores are heuristics, quota figures are estimates; say so)
-- naming the package in any form besides `oc-codex-multi-auth` outside the allowed rename-history scopes above
+- naming the package in any form besides `oc-codex-multi-auth`

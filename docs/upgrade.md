@@ -1,66 +1,71 @@
-# Upgrade Guide
+# Upgrade and Removal
 
-How to move an older install — including one still referencing a retired package name — to the canonical `oc-codex-multi-auth` plugin on the current `6.x` release line, and what changed along the way.
+Current installation and maintenance instructions for `oc-codex-multi-auth`.
 
----
+## Update
 
-## What's Current
+```bash
+npx -y oc-codex-multi-auth@latest update
+```
 
-| Item | Value |
-| --- | --- |
-| Package | `oc-codex-multi-auth` (npm) |
-| Plugin entry | `plugin` list in `~/.config/opencode/opencode.json` for OpenCode 1.18.29+; `plugins` for OpenCode 2.0.16+ |
-| Standalone CLI | `oc-codex-multi-auth <command>` — `doctor`, `status`, `list`, `limits`, `dashboard`, `health`, `diag`, `warm`, `update` |
-| Runtime state | `~/.opencode` — global pool `oc-codex-multi-auth-accounts.json`, per-project pools under `projects/<project-key>/` |
+`update` refreshes OpenCode's cached copy of the package without reading or rewriting your OpenCode configuration.
 
----
-
-## Upgrade
+To refresh plugin registration as well, run the installer again:
 
 ```bash
 npx -y oc-codex-multi-auth@latest
 ```
 
-Re-running the installer is idempotent: it rewrites stale plugin entries that point at retired package names, clears both old and new package names from OpenCode's package cache, and leaves runtime state under `~/.opencode` untouched. `oc-codex-multi-auth update` refreshes the package cache without reading or writing config.
+The installer is idempotent. It preserves existing account credentials, plugin settings, quota caches, and other runtime state under `~/.opencode`.
 
-Then verify the install:
+## Verify after updating
 
 ```bash
 oc-codex-multi-auth doctor
 oc-codex-multi-auth status
 ```
 
-No storage migration step is needed — account pools upgrade in place on first load.
+`doctor` checks the installation, account pool, token state, and local storage. Add `--fix` to apply safe local repairs.
 
----
+## Change install mode
 
-## Changes To Know About
+Choose the mode that matches the OpenCode host:
 
-### Package renames
+```bash
+npx -y oc-codex-multi-auth@latest           # OpenCode V1 plugin registration
+npx -y oc-codex-multi-auth@latest --modern  # V1 registration plus compact model catalog
+npx -y oc-codex-multi-auth@latest --full    # V1 registration plus compact and explicit catalog entries
+npx -y oc-codex-multi-auth@latest --legacy  # V1 registration plus explicit-only catalog
+npx -y oc-codex-multi-auth@latest --v2      # OpenCode V2 plugin registration
+```
 
-The package has been renamed twice: `opencode-openai-codex-auth-multi` → `oc-chatgpt-multi-auth` → `oc-codex-multi-auth` (current since 6.0.0). Retired names may still appear in `~/.config/opencode/opencode.json` or `tui.json`; the installer rewrites the plugin entries it manages and clears both old package names from OpenCode's package cache.
+`--v2` writes only the V2 `plugins` entry. It does not rewrite a V1 `plugin` entry or an `opencode.jsonc` file.
 
-### Storage file renames
+## Move between global and per-project pools
 
-Also since 6.0.0, the account pool moved from `openai-codex-accounts.json` to `oc-codex-multi-auth-accounts.json`, and the flagged store from `openai-codex-flagged-accounts.json` to `oc-codex-multi-auth-flagged-accounts.json` — under `~/.opencode/` and each `projects/<project-key>/` alike. First load migrates the old files automatically; the old names are read for migration only, and pool content upgrades to the current format on the same first load.
+The global pool is the default. Set `CODEX_AUTH_PER_PROJECT_ACCOUNTS=1` or enable `perProjectAccounts` to use project-scoped pools under `~/.opencode/projects/<project-key>/`.
 
-### OpenCode V1 to V2
+Changing this setting changes which pool is active; it does not copy or delete the other pool. Export and import accounts explicitly if you want to move them:
 
-OpenCode 2.0.16+ loads the plugin through a V2 adapter (the `setup` hook) instead of the V1 `server` hook. `npx oc-codex-multi-auth --v2` writes a `plugins` entry only — no model catalog — and refuses to migrate an existing V1 `plugin` entry or an `opencode.jsonc` file (edit the JSONC `plugins` list by hand instead). The account pool, OAuth login, tools, and quota cache are shared between the two adapters; V1 remains supported for OpenCode 1.18.29+. In V2 the host normalizes tool names to `codex_list`, `codex_switch`, and so on.
+```bash
+oc-codex-multi-auth doctor   # inspect active storage first
+```
 
-### Per-project pools
+Inside OpenCode, use `codex-export` and `codex-import` for a guided transfer.
 
-`perProjectAccounts` (default `false`, env `CODEX_AUTH_PER_PROJECT_ACCOUNTS`) optionally gives each project its own pool under `~/.opencode/projects/<project-key>/`. By default, projects share the global pool. Toggling switches scope live but does not migrate or delete the other scope's files — copy or remove them yourself. `$HOME` itself is never a project root.
+## Disable or uninstall
 
----
+There is no automatic uninstall command. To disable the plugin:
 
-## Uninstall / Disable
+1. Quit OpenCode.
+2. Remove the `oc-codex-multi-auth` entry from `~/.config/opencode/opencode.json` or `opencode.jsonc`.
+3. Remove the TUI entry from `~/.config/opencode/tui.json` when present.
+4. Restart OpenCode.
 
-There is no `uninstall` command — removal is manual. Step-by-step: [getting-started.md § Uninstall / disable](getting-started.md#uninstall--disable). Runtime state stays under `~/.opencode` unless deleted; see [privacy.md § Deleting your data](privacy.md#deleting-your-data).
+Account credentials and plugin state remain local under `~/.opencode`. Delete that state manually only when you no longer need it; see [privacy.md](privacy.md#deleting-your-data).
 
 ## Related
 
 - [getting-started.md](getting-started.md)
 - [configuration.md](configuration.md)
 - [troubleshooting.md](troubleshooting.md)
-- [../CHANGELOG.md](../CHANGELOG.md)

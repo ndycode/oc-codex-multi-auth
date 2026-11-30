@@ -7,7 +7,6 @@ One-page index of every doc in this repository. `dist/` is build output, never a
 | File | Purpose |
 | --- | --- |
 | `README.md` | User entry point: what it is, install, feature tour |
-| `CHANGELOG.md` | Release history |
 | `CONTRIBUTING.md` | Contribution workflow |
 | `SECURITY.md` | Security reporting policy |
 | `CODE_OF_CONDUCT.md` | Conduct expectations and reporting |
@@ -24,14 +23,14 @@ docs/
 ├── STYLE_GUIDE.md            # docs voice, naming, and formatting rules
 ├── architecture.md           # public architecture overview
 ├── getting-started.md        # install + auth + first run
-├── upgrade.md                # version upgrades + retired-name migration
-├── tools-and-cli.md          # 24 codex-* tools + standalone CLI
+├── upgrade.md                # update, install-mode changes, and removal
+├── tools-and-cli.md          # 25 codex-* tools + standalone CLI
 ├── configuration.md          # config reference
 ├── plan-allotments.md        # ChatGPT plan -> allotment multiplier map
 ├── troubleshooting.md        # operational debugging
 ├── faq.md                    # short common answers
 ├── privacy.md                # data handling notes
-├── OPENCODE_PR_PROPOSAL.md   # upstream OpenCode proposal notes
+├── OPENCODE_PR_PROPOSAL.md   # current OpenCode integration surface
 └── development/              # maintainer docs
     ├── ARCHITECTURE.md            # module map + invariants
     ├── CONFIG_FIELDS.md           # config field semantics

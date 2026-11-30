@@ -13,7 +13,7 @@ Reference map from `plan_type` to plan name, seat weight, and monthly price, as 
 | Accepted `plan_type` (normalized) | Plan | Weight | Multiplier | Monthly (USD) |
 | --- | --- | --- | --- | --- |
 | `plus` | ChatGPT Plus | 1 | `1x` | 20 |
-| `team` | ChatGPT Business (old slug, still emitted) | 1 | `1x` | 25 |
+| `team` | ChatGPT Business | 1 | `1x` | 25 |
 | `business … standard` (e.g. `business_standard`) | ChatGPT Business Standard | 1 | `1x` | 25 |
 | `business … prolite` / `pro lite` / `premium` (e.g. `self_serve_business_prolite`) | ChatGPT Business Premium | 5 | `5x` | 125 |
 | `pro`, `pro 20x`, `pro 200` | ChatGPT Pro | 20 | `20x` | 200 |
@@ -27,9 +27,9 @@ Reference map from `plan_type` to plan name, seat weight, and monthly price, as 
 
 Explicit-match notes:
 
-- `team` is matched before the business matcher because OpenAI kept the slug while renaming the product to Business.
+- `team` is matched before the business matcher because both slugs are accepted for Business workspaces.
 - `self_serve_business_prolite` is the premium Business **seat** ($125), not the personal Pro Lite tier ($100) that shares the `prolite` token — the `business` word in the slug decides.
-- The six legacy spellings are the $100 Pro that predates the $200 Pro; they are matched before `pro` claims the bare word.
+- The `legacy`-spelled Pro aliases are matched before `pro` claims the bare word.
 - A bare `business` names the workspace, not a seat, and its two seats are 5x apart, so no ratio is stated.
 
 ## The math
