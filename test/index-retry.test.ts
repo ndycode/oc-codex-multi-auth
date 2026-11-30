@@ -709,6 +709,26 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 			expect(response.status).toBe(200);
 		});
 
+		it("preserves a flat upstream overload error when retries exhaust accounts", async () => {
+			transformState.requestedCyberAccessProgram = "daybreak_blue";
+			const sdk = await loadFetcher();
+			const fetchMock = vi.mocked(globalThis.fetch);
+			fetchMock.mockReset();
+			fetchMock.mockImplementation(async () => new Response(
+				'data: {"type":"error","code":"server_is_overloaded","message":"upstream overloaded"}\n\n',
+				{ status: 200, headers: { "content-type": "text/event-stream" } },
+			));
+
+			const fetchPromise = sdk.fetch("https://example.com", {});
+			await vi.runAllTimersAsync();
+			const response = await fetchPromise;
+
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(response.status).toBe(502);
+			const body = await response.json();
+			expect(body.error).toMatchObject({ code: "server_is_overloaded", message: "upstream overloaded" });
+		});
+
 		it("returns a model-level Daybreak refusal without trying other accounts", async () => {
 			transformState.requestedCyberAccessProgram = "daybreak_blue";
 			const sdk = await loadFetcher();

@@ -3250,6 +3250,11 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 						const fetchedAccountKeys = new Set<string>();
 						const unsupportedAccountKeys = new Set<string>();
 						let daybreakAccessRefusal: { served: string } | null = null;
+						let lastRetryableTerminalError: {
+							message: string;
+							type?: string;
+							code?: string | number;
+						} | null = null;
 						let restartAccountTraversalWithFallback = false;
 						let restartAccountTraversalAfterWorkspaceDeactivation = false;
 						// Daybreak traffic keys pools and entitlements as `<model>-daybreak`,
@@ -4494,6 +4499,8 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 								`Daybreak terminal server error for account ${account.index + 1}: ${peeked.terminalError.message}. Rotating.`,
 							);
 							const terminalError = peeked.terminalError;
+							lastRetryableTerminalError = terminalError;
+							daybreakAccessRefusal = null;
 							if (!consumeRetryBudget("server", "Daybreak terminal server error")) {
 								return new Response(
 									JSON.stringify({
@@ -4514,6 +4521,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 							runtimeMetrics.lastError = terminalError.message;
 							runtimeMetrics.lastErrorCategory = "stream";
 							if (isStreaming) return response;
+							void response.body?.cancel().catch(() => undefined);
 							return new Response(
 								JSON.stringify({
 									error: {
@@ -4554,6 +4562,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 						if (peeked.served !== undefined && peeked.served !== requestedCyberAccessProgram) {
 							const served = peeked.served ?? "standard";
 							daybreakAccessRefusal = { served };
+							lastRetryableTerminalError = null;
 							await response.body?.cancel().catch(() => undefined);
 							unsupportedAccountKeys.add(getAccountDiagnosticsKey(account));
 							if (poolModel) modelEntitlements.markUnsupported(getCreditsAccountKey(account), poolModel);
@@ -4686,6 +4695,23 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 						// backend rejected as not entitled to the model.
 						const attemptedCount = fetchedAccountKeys.size;
 						const unsupportedCount = unsupportedAccountKeys.size;
+
+						if (lastRetryableTerminalError) {
+							const terminalError = lastRetryableTerminalError;
+							runtimeMetrics.failedRequests++;
+							runtimeMetrics.lastError = terminalError.message;
+							runtimeMetrics.lastErrorCategory = "server";
+							return new Response(
+								JSON.stringify({
+									error: {
+										type: terminalError.type ?? "server_error",
+										code: terminalError.code ?? "server_error",
+										message: terminalError.message,
+									},
+								}),
+								{ status: 502, headers: { "content-type": "application/json; charset=utf-8" } },
+							);
+						}
 
 						if (strictAccountPool) {
 							const poolWaitMs = accountManager.getMinWaitTimeForFamily(

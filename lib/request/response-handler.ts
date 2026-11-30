@@ -165,7 +165,9 @@ function extractStreamError(event: SSEEventData): {
 	const message =
 		(typeof eventMessage === "string" ? eventMessage.trim() : "") ||
 		"Codex stream emitted an error event";
-	return { message };
+	const rawCode = (event as { code?: unknown }).code;
+	const code = typeof rawCode === "string" || typeof rawCode === "number" ? rawCode : undefined;
+	return { message, code };
 }
 
 function extractResponseError(responseRecord: Record<string, unknown>): {
