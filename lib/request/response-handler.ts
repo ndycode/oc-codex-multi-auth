@@ -294,7 +294,6 @@ export async function convertSseToJson(
 	}
 	const reader = response.body.getReader();
 	const decoder = new TextDecoder();
-	const textEncoder = new TextEncoder();
 	// Chunks are collected and joined once — accumulating into a single
 	// string is quadratic on multi-MB streams. They are only retained while
 	// reachable: request logging wants the full body, and the no-SSE
@@ -309,6 +308,12 @@ export async function convertSseToJson(
 	// pathological single-byte-chunk case flattened an ever-growing rope
 	// until the heap died.
 	let pendingScanFrom = 0;
+	// Raw bytes are held until they can usefully decode: a newline (a complete
+	// SSE line) or a bounded batch. This turns pathological one-byte network
+	// chunks into one TextDecoder/string-append per line instead of per byte,
+	// while single large chunks still decode in place with no extra copy.
+	const undecodedParts: Uint8Array[] = [];
+	let undecodedBytes = 0;
 	let totalBytes = 0;
 	let sawSseLine = false;
 	const assertWithinLimit = (): void => {
@@ -414,15 +419,25 @@ export async function convertSseToJson(
 	// If the stream resolves early the promise is never raced again; without
 	// this handler a late reject would surface as an unhandled rejection.
 	stallPromise.catch(() => {});
+	const onStall = (): void => {
+		stallReject?.(
+			new Error(
+				`SSE stream stalled for ${streamStallTimeoutMs}ms while waiting for response.done`,
+			),
+		);
+	};
 	const armStallTimer = (): void => {
+		// Node timers can re-arm in place. Keeping the same timer avoids a
+		// clear+allocation pair for every network chunk on large streams.
+		const refreshable = stallTimer as (ReturnType<typeof setTimeout> & {
+			refresh?: () => void;
+		}) | undefined;
+		if (refreshable?.refresh) {
+			refreshable.refresh();
+			return;
+		}
 		if (stallTimer !== undefined) clearTimeout(stallTimer);
-		stallTimer = setTimeout(() => {
-			stallReject?.(
-				new Error(
-					`SSE stream stalled for ${streamStallTimeoutMs}ms while waiting for response.done`,
-				),
-			);
-		}, streamStallTimeoutMs);
+		stallTimer = setTimeout(onStall, streamStallTimeoutMs);
 	};
 	let deadlineReject: ((error: Error) => void) | undefined;
 	const deadlinePromise = new Promise<never>((_, reject) => {
@@ -448,41 +463,74 @@ export async function convertSseToJson(
 			]);
 			if (done || !value) break;
 			totalBytes += value.byteLength;
-			const decoded = decoder.decode(value, { stream: true });
-			// Retain the chunk only while it is still reachable: the no-SSE
-			// passthrough needs the pre-SSE body, request logging needs it all.
-			if (LOGGING_ENABLED || !sawSseLine) {
-				textParts.push(decoded);
-			}
-			pendingText += decoded;
+			undecodedParts.push(value);
+			undecodedBytes += value.byteLength;
 			assertWithinLimit();
-			// Only appended text containing '\n' can complete a line — the
-			// carried tail is newline-free by the drainLines invariant, so a
-			// newline-less chunk has nothing to drain.
-			if (decoded.indexOf('\n') !== -1) {
-				const lineResult = drainLines();
-				if (lineResult) {
-					parsedResult = lineResult;
-					break;
+
+			const shouldDecode =
+				undecodedBytes >= 8 * 1024 ||
+				(value.byteLength < 8 * 1024 && value.includes(10));
+			if (shouldDecode) {
+				let bytes: Uint8Array;
+				if (undecodedParts.length === 1) {
+					bytes = undecodedParts[0] ?? value;
+				} else {
+					bytes = new Uint8Array(undecodedBytes);
+					let offset = 0;
+					for (const part of undecodedParts) {
+						bytes.set(part, offset);
+						offset += part.byteLength;
+					}
 				}
-				// Once the stream has proven to be SSE the retained text is
-				// unreachable (the passthrough requires !sawSseLine); drop it
-				// unless logging still wants the full body.
-				if (!LOGGING_ENABLED && sawSseLine) {
-					textParts.length = 0;
+				undecodedParts.length = 0;
+				undecodedBytes = 0;
+
+				const decoded = decoder.decode(bytes, { stream: true });
+				// Retain the chunk only while it is still reachable: the no-SSE
+				// passthrough needs the pre-SSE body, request logging needs it all.
+				if (LOGGING_ENABLED || !sawSseLine) {
+					textParts.push(decoded);
+				}
+				pendingText += decoded;
+				// Only appended text containing '\n' can complete a line — the
+				// carried tail is newline-free by the drainLines invariant, so a
+				// newline-less chunk has nothing to drain.
+				if (decoded.indexOf('\n') !== -1) {
+					const lineResult = drainLines();
+					if (lineResult) {
+						parsedResult = lineResult;
+						break;
+					}
+					// Once the stream has proven to be SSE the retained text is
+					// unreachable (the passthrough requires !sawSseLine); drop it
+					// unless logging still wants the full body.
+					if (!LOGGING_ENABLED && sawSseLine) {
+						textParts.length = 0;
+					}
 				}
 			}
 			armStallTimer();
 		}
 
 		if (!parsedResult) {
-			const tail = decoder.decode();
+			let bufferedPrefix = '';
+			if (undecodedBytes > 0) {
+				const bytes = new Uint8Array(undecodedBytes);
+				let offset = 0;
+				for (const part of undecodedParts) {
+					bytes.set(part, offset);
+					offset += part.byteLength;
+				}
+				undecodedParts.length = 0;
+				undecodedBytes = 0;
+				bufferedPrefix = decoder.decode(bytes, { stream: true });
+			}
+			const tail = bufferedPrefix + decoder.decode();
 			if (tail) {
 				if (LOGGING_ENABLED || !sawSseLine) {
 					textParts.push(tail);
 				}
 				pendingText += tail;
-				totalBytes += textEncoder.encode(tail).byteLength;
 				assertWithinLimit();
 				if (tail.indexOf('\n') !== -1) {
 					const tailResult = drainLines();
