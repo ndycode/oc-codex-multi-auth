@@ -664,6 +664,8 @@ async function writeAccountsToPathUnlocked(path: string, storage: AccountStorage
  * artefact. This matches the "rollback invariant" documented in the F1
  * post-merge review (option (a)).
  */
+let keychainMigrationSequence = 0;
+
 export async function migrateOnDiskJsonToKeychainBackup(
   path: string,
   rewriteOnDisk: () => Promise<void>,
@@ -675,10 +677,17 @@ export async function migrateOnDiskJsonToKeychainBackup(
   }
   // The random nonce keeps marker names unique even when two migrations land
   // in the same millisecond (the previous timestamp-only suffix let a second
-  // marker rename overwrite the first, destroying a rollback artefact).
+  // marker rename overwrite the first, destroying a rollback artefact). The
+  // zero-padded monotonic segment preserves creation order inside that
+  // millisecond: coarse filesystem timestamps can tie even at nanosecond
+  // precision, while a plain random suffix sorts arbitrarily and can make a
+  // stale crash-recovery marker look newer than the migration that followed.
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const monotonicNs = process.hrtime.bigint().toString().padStart(19, "0");
+  keychainMigrationSequence = (keychainMigrationSequence + 1) % 1_000_000;
+  const sequence = keychainMigrationSequence.toString().padStart(6, "0");
   const nonce = randomBytes(3).toString("hex");
-  const backup = `${path}.migrated-to-keychain.${timestamp}-${nonce}`;
+  const backup = `${path}.migrated-to-keychain.${timestamp}-${monotonicNs}-${sequence}-${nonce}`;
   try {
     await renameWithWindowsRetry(path, backup);
     await fsyncParentDirectory(backup);

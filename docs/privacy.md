@@ -101,7 +101,7 @@ Everything below lives on your machine. Mode bits (`0o600`/`0o700`) are applied
 | TUI quota caches | `oc-codex-multi-auth-tui-quota.json`, `oc-codex-multi-auth-tui-quota-overview.json`, `oc-codex-multi-auth-workspace-names.json` under `$OPENCODE_STATE_DIR` or `~/.local/state/opencode` | `0o600` |
 | Request logs (opt-in) | `~/.opencode/logs/codex-plugin/request-<n>-<stage>.json` | file `0o600`, dir `0o700` |
 | OpenCode host files | `~/.config/opencode/opencode.json`, `~/.config/opencode/tui.json`, `$XDG_DATA_HOME/opencode/auth.json` (default `~/.local/share/opencode/auth.json`) | host-managed |
-| OS keychain (opt-in) | `CODEX_KEYCHAIN=1` → OS credential store, service `oc-codex-multi-auth`; JSON renamed `*.migrated-to-keychain.<ts>` | OS-managed |
+| OS keychain (opt-in) | `CODEX_KEYCHAIN=1` → OS credential store, service `oc-codex-multi-auth`; JSON renamed `*.migrated-to-keychain.<ts>-<monotonic-sequence>-<nonce>` | OS-managed |
 
 Account pools hold OAuth access/refresh tokens, account IDs, labels/tags/notes, rate-limit reset times, and rotation state. Legacy `openai-codex-*.json` files are read once for migration only.
 

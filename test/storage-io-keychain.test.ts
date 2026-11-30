@@ -1,7 +1,7 @@
 /**
  * Keychain migration lifecycle I/O:
  *
- *   - the canonical JSON is retired to a `.migrated-to-keychain.<ts>-<nonce>`
+ *   - the canonical JSON is retired to a `.migrated-to-keychain.<ts>-<monotonic-sequence>-<nonce>`
  *     marker BEFORE the keychain write, so a crash between the two steps
  *     leaves both sides at the old state rather than a fresh keychain entry
  *     beside a stale canonical file;
