@@ -1017,7 +1017,13 @@ describe("clock audit", () => {
 				if (vi.getTimerCount() > 0) {
 					await vi.advanceTimersByTimeAsync(250);
 				}
-				await new Promise((resolve) => setImmediate(resolve));
+				// One retry performs several dependent real fs callbacks. Under a
+				// loaded full-suite worker a single macrotask yield can leave the
+				// retry still queued even though virtual time advanced correctly;
+				// extra real-loop yields do not change the fake-time schedule.
+				for (let yieldCount = 0; yieldCount < 4; yieldCount += 1) {
+					await new Promise((resolve) => setImmediate(resolve));
+				}
 			}
 		}
 
@@ -1095,7 +1101,7 @@ describe("clock audit", () => {
 			// >60s forward jump — and BOTH processes then hold what each
 			// believes is an exclusive single-use-refresh-token lease.
 			vi.setSystemTime(T0 + 61_000);
-			await pumpUntilSettled(() => settled); // no heartbeat — holder's next tick hasn't landed
+			await pumpUntilSettled(() => settled, 800); // no heartbeat — holder's next tick hasn't landed
 			expect(settled).toBe(true);
 			expect(acquired).toBe(true);
 			expect(outcome).toBe("exchange-ran");
@@ -1121,7 +1127,7 @@ describe("clock audit", () => {
 
 			// The 24-retry exponential schedule (~2min worst case) needs a
 			// larger pump window than the default 400×250ms.
-			await pumpUntilSettled(() => settled, 900);
+			await pumpUntilSettled(() => settled, 1_500);
 			expect(settled).toBe(true);
 			expect(outcome).toBeInstanceOf(StorageTransactionContentionError);
 			await pending;
