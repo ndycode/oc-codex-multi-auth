@@ -180,6 +180,10 @@ vi.mock("../lib/accounts.js", () => {
 
 		async saveToDisk() {}
 
+		async flushPendingSave() {}
+
+		disposeShutdownHandler() {}
+
 		markAccountCoolingDown() {}
 
 		markRateLimited() {}
@@ -260,7 +264,19 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 	] as const;
 
 	const originalEnv: Record<string, string | undefined> = {};
+	const pluginDisposers: Array<() => Promise<void>> = [];
 	let originalFetch: any;
+
+	const trackPluginDisposal = (plugin: unknown): void => {
+		if (
+			plugin !== null &&
+			typeof plugin === "object" &&
+			"dispose" in plugin &&
+			typeof plugin.dispose === "function"
+		) {
+			pluginDisposers.push(() => plugin.dispose());
+		}
+	};
 
 	beforeEach(() => {
 		for (const key of envKeys) originalEnv[key] = process.env[key];
@@ -285,7 +301,10 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 		globalThis.fetch = vi.fn(async () => new Response("ok", { status: 200 })) as any;
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		for (const dispose of pluginDisposers.splice(0)) {
+			await dispose();
+		}
 		transformState.requestedCyberAccessProgram = undefined;
 		delete process.env.CODEX_AUTH_AUTO_PROTECT_CREDITS;
 		delete process.env.CODEX_AUTH_QUOTA_NOTIFICATIONS;
@@ -318,6 +337,7 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 		} as any;
 
 		const plugin = await OpenAIAuthPlugin({ client } as any);
+		trackPluginDisposal(plugin);
 
 		const getAuth = async () => ({
 			type: "oauth" as const,
@@ -365,6 +385,7 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 		const { OpenAIAuthPlugin } = await import("../index.js");
 		const client = { tui: { showToast: vi.fn() }, auth: { set: vi.fn() } };
 		const plugin = await OpenAIAuthPlugin({ client } as unknown as Parameters<typeof OpenAIAuthPlugin>[0]);
+		trackPluginDisposal(plugin);
 		if (!plugin.auth || !("loader" in plugin.auth) || !plugin.auth.loader) throw new Error("Missing auth loader");
 		const sdk = await plugin.auth.loader(async () => ({
 			type: "oauth", access: "FAKE_ACCESS", refresh: "FAKE_REFRESH",
@@ -389,6 +410,7 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 		} as any;
 
 		const plugin = await OpenAIAuthPlugin({ client } as any);
+		trackPluginDisposal(plugin);
 		const getAuth = async () => ({
 			type: "oauth" as const,
 			access: "a",
@@ -448,6 +470,7 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 		} as any;
 
 		const plugin = await OpenAIAuthPlugin({ client } as any);
+		trackPluginDisposal(plugin);
 
 		const getAuth = async () => ({
 			type: "oauth" as const,
@@ -490,6 +513,7 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 		} as any;
 
 		const plugin = await OpenAIAuthPlugin({ client } as any);
+		trackPluginDisposal(plugin);
 
 		const getAuth = async () => ({
 			type: "oauth" as const,
@@ -540,6 +564,7 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 		} as any;
 
 		const plugin = await OpenAIAuthPlugin({ client } as any);
+		trackPluginDisposal(plugin);
 
 		const getAuth = async () => ({
 			type: "oauth" as const,
@@ -588,6 +613,7 @@ describe("OpenAIAuthPlugin rate-limit retry", () => {
 			const { OpenAIAuthPlugin } = await import("../index.js");
 			const client = { tui: { showToast: vi.fn() }, auth: { set: vi.fn() } };
 			const plugin = await OpenAIAuthPlugin({ client } as unknown as Parameters<typeof OpenAIAuthPlugin>[0]);
+		trackPluginDisposal(plugin);
 			if (!plugin.auth || !("loader" in plugin.auth) || !plugin.auth.loader) throw new Error("Missing auth loader");
 			const sdk = await plugin.auth.loader(async () => ({
 				type: "oauth" as const,
