@@ -17,13 +17,10 @@ import { DEFAULT_UNSUPPORTED_CODEX_FALLBACK_CHAIN } from "../lib/request/fetch-h
 import { getReasoningConfig } from "../lib/request/request-transformer.js";
 import { CODEX_BASE_URL } from "../lib/constants.js";
 
+// A real `Response` so `ok`, headers and body semantics match production
+// instead of a hand-rolled object behind a type assertion.
 function fakeResponse(status: number, bodyText = ""): Response {
-	return {
-		ok: status >= 200 && status < 300,
-		status,
-		body: { cancel: vi.fn(async () => undefined) },
-		text: vi.fn(async () => bodyText),
-	} as unknown as Response;
+	return new Response(bodyText, { status });
 }
 
 const PARAMS = {
@@ -183,7 +180,7 @@ describe("warmAccountWindow (#182)", () => {
 		await expect(warmAccountWindow({ ...PARAMS, fetchImpl })).rejects.toThrow(/HTTP 500/);
 	});
 
-	it("cancels the SSE stream body on success", async () => {
+	it("falls back to body.cancel() when the body is not a readable stream", async () => {
 		const cancel = vi.fn(async () => undefined);
 		const fetchImpl = vi.fn(
 			async () =>
@@ -191,6 +188,164 @@ describe("warmAccountWindow (#182)", () => {
 		);
 		await warmAccountWindow({ ...PARAMS, fetchImpl });
 		expect(cancel).toHaveBeenCalledTimes(1);
+	});
+
+	// Regression: cancelling the SSE body on the first byte bills zero tokens,
+	// so a never-used account's window stayed `notStarted` forever while the
+	// tool reported "warmed". The stream must be read to its terminal event.
+	function terminalSseResponse(chunks: string[]): {
+		response: Response;
+		pulls: () => number;
+	} {
+		let pulls = 0;
+		const encoder = new TextEncoder();
+		const encoded = chunks.map((chunk) => encoder.encode(chunk));
+		// A manual reader keeps the test in lockstep with the drain. Both
+		// ReadableStream and Response implementations are free to prefetch
+		// differently across Node versions, which made pull counts flaky.
+		const body = {
+			getReader() {
+				return {
+					async read(): Promise<ReadableStreamReadResult<Uint8Array>> {
+						pulls += 1;
+						const value = encoded[pulls - 1];
+						return value ? { done: false, value } : { done: true, value: undefined };
+					},
+					releaseLock() {
+						// Nothing to release in this test double.
+					},
+				};
+			},
+			async cancel() {
+				// Cancellation is optional for these assertions; reads prove consumption.
+			},
+		};
+		return {
+			response: { ok: true, status: 200, body } as unknown as Response,
+			pulls: () => pulls,
+		};
+	}
+
+	it("drains the SSE stream to a terminal event instead of cancelling on the first byte", async () => {
+		const { response, pulls } = terminalSseResponse([
+			`data: ${JSON.stringify({ type: "response.created", response: { status: "in_progress" } })}\n\n`,
+			`data: ${JSON.stringify({ type: "response.completed", response: { status: "completed" } })}\n\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+		// Exactly 2 pulls: the first event, then the terminal event. The
+		// pre-fix cancel-first behavior never performs the second read.
+		expect(pulls()).toBe(2);
+	});
+
+	it("does not treat a non-terminal event that merely contains the sentinel text as terminal", async () => {
+		const { response, pulls } = terminalSseResponse([
+			`data: ${JSON.stringify({ type: "response.created", response: { status: "in_progress" } })}\n\n`,
+			// The model's own output happens to contain the literal sentinel:
+			// it is generated TEXT inside a delta event, not the sentinel, so
+			// the drain must keep reading past it.
+			`data: ${JSON.stringify({ type: "response.output_text.delta", delta: "[DONE]" })}\n\n`,
+			`data: ${JSON.stringify({ type: "response.completed", response: { status: "completed" } })}\n\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+		// Exactly 3 pulls proves the drain passed the delta containing the
+		// literal sentinel text and consumed the real terminal frame in chunk 3.
+		expect(pulls()).toBe(3);
+	});
+
+	it("stops on a terminal frame that is split across two transport chunks", async () => {
+		const completed = JSON.stringify({ type: "response.completed", response: { status: "completed" } });
+		const splitAt = "response.complet";
+		const { response, pulls } = terminalSseResponse([
+			`data: ${JSON.stringify({ type: "response.created", response: { status: "in_progress" } })}\n\n`,
+			`data: ${completed.slice(0, completed.indexOf(splitAt) + splitAt.length)}`,
+			`${completed.slice(completed.indexOf(splitAt) + splitAt.length)}\n\n`,
+			// Heartbeat that would still arrive if the split terminal frame were
+			// missed (e.g. a parser that only inspects whole chunks).
+			`data: ${JSON.stringify({ type: "response.in_progress", response: { status: "in_progress" } })}\n\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+		// Exactly 3 pulls: the terminal frame completes in chunk 3 and the
+		// drain stops before reading the trailing heartbeat. A parser that does
+		// not retain the incomplete frame reads the heartbeat and reaches 4.
+		expect(pulls()).toBe(3);
+	});
+
+	it("stops on a terminal event framed with CRLF line endings", async () => {
+		const { response, pulls } = terminalSseResponse([
+			`data: ${JSON.stringify({ type: "response.created", response: { status: "in_progress" } })}\r\n\r\n`,
+			`data: ${JSON.stringify({ type: "response.completed", response: { status: "completed" } })}\r\n\r\n`,
+			`data: ${JSON.stringify({ type: "response.in_progress", response: { status: "in_progress" } })}\r\n\r\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+		expect(pulls()).toBe(2);
+	});
+
+	it("carries a trailing CR across chunks so split CRLF counts as one line ending", async () => {
+		const completed = JSON.stringify({ type: "response.completed", response: { status: "completed" } });
+		const { response, pulls } = terminalSseResponse([
+			`data: ${JSON.stringify({ type: "response.created", response: { status: "in_progress" } })}\n\n`,
+			`data: ${completed}\r`,
+			"\n",
+			"\r\n",
+			`data: ${JSON.stringify({ type: "response.in_progress", response: { status: "in_progress" } })}\n\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+		expect(pulls()).toBe(4);
+	});
+
+	it("recognizes a CR-only terminal blank line without waiting for another chunk", async () => {
+		const completed = JSON.stringify({ type: "response.completed", response: { status: "completed" } });
+		const { response, pulls } = terminalSseResponse([
+			`data: ${completed}`,
+			"\r",
+			"\r",
+			`data: ${JSON.stringify({ type: "response.in_progress", response: { status: "in_progress" } })}\n\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+		expect(pulls()).toBe(3);
+	});
+
+	it("treats a bare error event as terminal", async () => {
+		const { response, pulls } = terminalSseResponse([
+			`data: ${JSON.stringify({ type: "error", error: { message: "upstream failed" } })}\n\n`,
+			`data: ${JSON.stringify({ type: "response.in_progress", response: { status: "in_progress" } })}\n\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+		expect(pulls()).toBe(1);
+	});
+
+	it("treats a stream that closes without a terminal event as opened", async () => {
+		const { response } = terminalSseResponse([
+			`data: ${JSON.stringify({ type: "response.created", response: { status: "in_progress" } })}\n\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+	});
+
+	it("keeps a mid-drain transport failure as opened (request already accepted)", async () => {
+		const stream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				controller.error(new Error("ECONNRESET"));
+			},
+		});
+		const fetchImpl = vi.fn(async () => new Response(stream, { status: 200 }));
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
 	});
 
 	it("propagates a network error from fetch", async () => {
