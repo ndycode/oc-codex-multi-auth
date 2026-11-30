@@ -78,13 +78,70 @@ interface HealthEntry {
   consecutiveFailures: number;
 }
 
+const ROTATION_KEY_CACHE_QUOTA_LIMIT = 64;
+const ROTATION_KEY_CACHE_INDEX_LIMIT = 256;
+
+function deleteOldestMapKey<K, V>(map: Map<K, V>): void {
+  const oldest = map.keys().next();
+  if (!oldest.done) map.delete(oldest.value);
+}
+
+/**
+ * Bounded memoization for rotation lookup keys.
+ *
+ * The maps these keys index can legitimately hold state for every pair, but
+ * merely reading a missing pair must not retain strings forever. Keep the hot
+ * bounded working set only: eviction never changes behavior because the key is
+ * deterministic and can be rebuilt on the next lookup.
+ */
+class BoundedRotationKeyCache {
+  private readonly byQuota = new Map<string | undefined, Map<number, string>>();
+
+  get(accountIndex: number, quotaKey?: string): string {
+    let byIndex = this.byQuota.get(quotaKey);
+    if (!byIndex) {
+      if (this.byQuota.size >= ROTATION_KEY_CACHE_QUOTA_LIMIT) {
+        deleteOldestMapKey(this.byQuota);
+      }
+      byIndex = new Map();
+      this.byQuota.set(quotaKey, byIndex);
+    }
+    let key = byIndex.get(accountIndex);
+    if (!key) {
+      if (byIndex.size >= ROTATION_KEY_CACHE_INDEX_LIMIT) {
+        deleteOldestMapKey(byIndex);
+      }
+      key = quotaKey ? `${accountIndex}:${quotaKey}` : `${accountIndex}`;
+      byIndex.set(accountIndex, key);
+    }
+    return key;
+  }
+
+  delete(accountIndex: number, quotaKey?: string): void {
+    const byIndex = this.byQuota.get(quotaKey);
+    if (!byIndex) return;
+    byIndex.delete(accountIndex);
+    if (byIndex.size === 0) this.byQuota.delete(quotaKey);
+  }
+
+  clear(): void {
+    this.byQuota.clear();
+  }
+
+  size(): number {
+    let total = 0;
+    for (const byIndex of this.byQuota.values()) total += byIndex.size;
+    return total;
+  }
+}
+
 /**
  * Tracks health scores for accounts to prioritize healthy accounts.
  * Accounts with higher health scores are preferred for selection.
  */
 export class HealthScoreTracker {
   private entries: Map<string, HealthEntry> = new Map();
-  private readonly keyCache = new Map<string | undefined, Map<number, string>>();
+  private readonly keyCache = new BoundedRotationKeyCache();
   private config: HealthScoreConfig;
 
   constructor(config: Partial<HealthScoreConfig> = {}) {
@@ -93,19 +150,9 @@ export class HealthScoreTracker {
 
   private getKey(accountIndex: number, quotaKey?: string): string {
     // Rotation evaluates every account against the same quota key once per
-    // selection. Reusing those key strings avoids most selector allocation;
-    // the cache is deterministic and does not affect entry-removal semantics.
-    let byIndex = this.keyCache.get(quotaKey);
-    if (!byIndex) {
-      byIndex = new Map();
-      this.keyCache.set(quotaKey, byIndex);
-    }
-    let key = byIndex.get(accountIndex);
-    if (!key) {
-      key = quotaKey ? `${accountIndex}:${quotaKey}` : `${accountIndex}`;
-      byIndex.set(accountIndex, key);
-    }
-    return key;
+    // selection. Reusing those bounded key strings avoids most selector
+    // allocation; eviction is safe because the key is deterministic.
+    return this.keyCache.get(accountIndex, quotaKey);
   }
 
   private applyPassiveRecovery(entry: HealthEntry): number {
@@ -170,8 +217,9 @@ export class HealthScoreTracker {
   }
 
   reset(accountIndex: number, quotaKey?: string): void {
-    const key = this.getKey(accountIndex, quotaKey);
+    const key = quotaKey ? `${accountIndex}:${quotaKey}` : `${accountIndex}`;
     this.entries.delete(key);
+    this.keyCache.delete(accountIndex, quotaKey);
   }
 
   /**
@@ -187,6 +235,12 @@ export class HealthScoreTracker {
 
   clear(): void {
     this.entries.clear();
+    this.keyCache.clear();
+  }
+
+  /** Cache size exposed only for focused regression tests. */
+  keyCacheSizeForTests(): number {
+    return this.keyCache.size();
   }
 }
 
@@ -220,7 +274,7 @@ interface TokenBucketEntry {
  */
 export class TokenBucketTracker {
   private buckets: Map<string, TokenBucketEntry> = new Map();
-  private readonly keyCache = new Map<string | undefined, Map<number, string>>();
+  private readonly keyCache = new BoundedRotationKeyCache();
   private config: TokenBucketConfig;
 
   constructor(config: Partial<TokenBucketConfig> = {}) {
@@ -228,17 +282,10 @@ export class TokenBucketTracker {
   }
 
   private getKey(accountIndex: number, quotaKey?: string): string {
-    let byIndex = this.keyCache.get(quotaKey);
-    if (!byIndex) {
-      byIndex = new Map();
-      this.keyCache.set(quotaKey, byIndex);
-    }
-    let key = byIndex.get(accountIndex);
-    if (!key) {
-      key = quotaKey ? `${accountIndex}:${quotaKey}` : `${accountIndex}`;
-      byIndex.set(accountIndex, key);
-    }
-    return key;
+    // Rotation evaluates every account against the same quota key once per
+    // selection. Reusing those bounded key strings avoids most selector
+    // allocation; eviction is safe because the key is deterministic.
+    return this.keyCache.get(accountIndex, quotaKey);
   }
 
   private refillTokens(entry: TokenBucketEntry): number {
@@ -358,8 +405,9 @@ export class TokenBucketTracker {
   }
 
   reset(accountIndex: number, quotaKey?: string): void {
-    const key = this.getKey(accountIndex, quotaKey);
+    const key = quotaKey ? `${accountIndex}:${quotaKey}` : `${accountIndex}`;
     this.buckets.delete(key);
+    this.keyCache.delete(accountIndex, quotaKey);
   }
 
   /**
@@ -372,6 +420,12 @@ export class TokenBucketTracker {
 
   clear(): void {
     this.buckets.clear();
+    this.keyCache.clear();
+  }
+
+  /** Cache size exposed only for focused regression tests. */
+  keyCacheSizeForTests(): number {
+    return this.keyCache.size();
   }
 }
 

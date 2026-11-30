@@ -164,6 +164,27 @@ describe("HealthScoreTracker", () => {
 			expect(tracker.getScore(1)).toBe(DEFAULT_HEALTH_SCORE_CONFIG.maxScore);
 			expect(tracker.getScore(2)).toBe(DEFAULT_HEALTH_SCORE_CONFIG.maxScore);
 		});
+		it("bounds memoized lookup keys and clear releases them", () => {
+			for (let index = 0; index < 300; index += 1) {
+				tracker.getScore(index, "codex");
+			}
+			expect(tracker.keyCacheSizeForTests()).toBeLessThanOrEqual(256);
+
+			for (let quota = 0; quota < 70; quota += 1) {
+				tracker.getScore(0, `quota-${quota}`);
+			}
+			expect(tracker.keyCacheSizeForTests()).toBeLessThanOrEqual(256 + 64);
+
+			tracker.clear();
+			expect(tracker.keyCacheSizeForTests()).toBe(0);
+		});
+
+		it("reset does not retain a key for a missing entry", () => {
+			tracker.getScore(7, "codex");
+			expect(tracker.keyCacheSizeForTests()).toBe(1);
+			tracker.reset(7, "codex");
+			expect(tracker.keyCacheSizeForTests()).toBe(0);
+		});
 	});
 
 	describe("quotaKey isolation", () => {
@@ -315,6 +336,28 @@ describe("TokenBucketTracker", () => {
 
 			expect(tracker.getTokens(0)).toBe(DEFAULT_TOKEN_BUCKET_CONFIG.maxTokens);
 			expect(tracker.getTokens(1)).toBe(DEFAULT_TOKEN_BUCKET_CONFIG.maxTokens);
+		});
+
+		it("bounds memoized lookup keys and clear releases them", () => {
+			for (let index = 0; index < 300; index += 1) {
+				tracker.getTokens(index, "codex");
+			}
+			expect(tracker.keyCacheSizeForTests()).toBeLessThanOrEqual(256);
+
+			for (let quota = 0; quota < 70; quota += 1) {
+				tracker.getTokens(0, `quota-${quota}`);
+			}
+			expect(tracker.keyCacheSizeForTests()).toBeLessThanOrEqual(256 + 64);
+
+			tracker.clear();
+			expect(tracker.keyCacheSizeForTests()).toBe(0);
+		});
+
+		it("reset does not retain a key for a missing entry", () => {
+			tracker.getTokens(7, "codex");
+			expect(tracker.keyCacheSizeForTests()).toBe(1);
+			tracker.reset(7, "codex");
+			expect(tracker.keyCacheSizeForTests()).toBe(0);
 		});
 	});
 });
