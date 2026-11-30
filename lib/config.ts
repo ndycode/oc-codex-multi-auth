@@ -174,6 +174,21 @@ function sameConfigFileStat(
 }
 
 /**
+ * Timestamp signatures are a fast path, not proof of immutability: two writes
+ * in quick succession can share the same millisecond/ctime/size/inode on
+ * coarse-timestamp filesystems. For a short window after either timestamp,
+ * pay the small config-file read so a rapid hot reload cannot hide behind an
+ * unchanged signature; once the file is quiescent, the stat fast path applies.
+ */
+function isWithinRapidRewriteWindow(
+	stat: PluginConfigFileStat,
+	now: number = Date.now(),
+): boolean {
+	const newest = Math.max(stat.mtimeMs ?? 0, stat.ctimeMs ?? 0);
+	return newest > now - 2_000;
+}
+
+/**
  * Load plugin configuration from ~/.opencode/openai-codex-auth-config.json
  * Keeps the last usable configuration during incomplete writes; defaults on cold start.
  *
@@ -188,7 +203,8 @@ export function loadPluginConfig(): PluginConfig {
 		const stat = statPluginConfigFile();
 		if (
 			pluginConfigCache !== undefined &&
-			sameConfigFileStat(pluginConfigCache.stat, stat)
+			sameConfigFileStat(pluginConfigCache.stat, stat) &&
+			!isWithinRapidRewriteWindow(stat)
 		) {
 			return pluginConfigCache.config;
 		}

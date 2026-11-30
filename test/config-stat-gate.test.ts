@@ -65,6 +65,7 @@ describe("loadPluginConfig stat gate", () => {
 	});
 
 	afterEach(() => {
+		vi.useRealTimers();
 		vi.unstubAllEnvs();
 		rmSync(home.path, { recursive: true, force: true });
 	});
@@ -75,6 +76,11 @@ describe("loadPluginConfig stat gate", () => {
 
 		const first = loadPluginConfig();
 		expect(fsCalls.readFileSync).toBe(1);
+		// The rapid-rewrite guard deliberately re-reads for two seconds after
+		// a fresh mtime/ctime; age the logical clock to exercise the quiescent
+		// stat fast path rather than that correctness guard.
+		vi.useFakeTimers();
+		vi.setSystemTime(Date.now() + 3_000);
 		expect(loadPluginConfig()).toBe(first);
 		expect(fsCalls.readFileSync).toBe(1);
 		// ...but the file is still probed every call, so an edit can never hide.
