@@ -650,6 +650,21 @@ describe("formatQuotaOverviewCandidates", () => {
 		expect(named).toBe(0);
 		expect(numbered).toBeGreaterThan(named);
 	});
+
+	it("measures Unicode labels in display columns when pruning constrained candidates", () => {
+		// `e\u0301` is two UTF-16 code units but one terminal column. A
+		// code-unit lower bound must not reject the account breakdown when the
+		// measured row has exactly enough display columns for it.
+		const unicodePool: QuotaOverviewAccount[] = [
+			{ index: 2, label: "e\u0301", planType: "plus", windows: [{ leftPercent: 50 }] },
+		];
+		const candidates = formatQuotaOverviewCandidates(
+			unicodePool,
+			options({ layout: "accounts", names: "label" }),
+			{ maxChars: 10, maxRows: 1 },
+		);
+		expect(candidates).toContain("50%: e\u0301 50%");
+	});
 });
 
 describe("formatQuotaResetsCandidates", () => {

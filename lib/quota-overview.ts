@@ -36,7 +36,7 @@ import {
 	hasSpendableCredits,
 	type CreditsBalance,
 } from "./codex-credits.js";
-import { sanitizeDisplayText } from "./ui/display-text.js";
+import { displayWidth, sanitizeDisplayText } from "./ui/display-text.js";
 import { computeWeightedLeftPercent, resolveGoverningWindow } from "./quota-capacity.js";
 import { resolveNextQuotaRecovery, resolveQuotaRecoveryEvents } from "./quota-recovery.js";
 export { computeWeightedLeftPercent, resolveGoverningWindow } from "./quota-capacity.js";
@@ -654,12 +654,13 @@ export function formatQuotaOverviewCandidates(
 			const governing = resolveGoverningWindow(account);
 			if (!governing || !isPercent(governing.leftPercent)) continue;
 			validCount += 1;
-			segmentsWidth += formatQuotaPercent(governing.leftPercent, options.mode).length;
+			segmentsWidth += displayWidth(formatQuotaPercent(governing.leftPercent, options.mode));
 			if (!positionsCanBeImplicit) {
-				const numberNameWidth = `#${account.index}`.length;
-				const configuredNameWidth = options.names === "label"
-					? resolveAccountName(account, "label", maskEmail)?.length
+				const numberNameWidth = displayWidth(`#${account.index}`);
+				const configuredName = options.names === "label"
+					? resolveAccountName(account, "label", maskEmail)
 					: undefined;
+				const configuredNameWidth = configuredName ? displayWidth(configuredName) : undefined;
 				const nameWidth = configuredNameWidth === undefined
 					? numberNameWidth
 					: Math.min(configuredNameWidth, numberNameWidth);
