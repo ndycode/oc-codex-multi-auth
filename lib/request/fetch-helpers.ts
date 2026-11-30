@@ -299,6 +299,12 @@ const DEFAULT_AUTO_FALLBACK_ENTRY_OPT_OUT_ENV: Record<string, string> = {
 	[GPT_62_SOL_MODEL_ID]: "CODEX_AUTH_DISABLE_GPT6_AUTO_FALLBACK",
 };
 
+function getDefaultAutoFallbackOptOutEnv(model: string): string | undefined {
+	return Object.hasOwn(DEFAULT_AUTO_FALLBACK_ENTRY_OPT_OUT_ENV, model)
+		? DEFAULT_AUTO_FALLBACK_ENTRY_OPT_OUT_ENV[model]
+		: undefined;
+}
+
 /**
  * Models the default auto-fallback may keep degrading *from* after it has
  * already hopped off an entry model.
@@ -319,14 +325,14 @@ function resolveAutoFallbackEntryModel(
 	currentModel: string,
 	attempted: Set<string>,
 ): string | undefined {
-	if (DEFAULT_AUTO_FALLBACK_ENTRY_OPT_OUT_ENV[currentModel] !== undefined) {
+	if (getDefaultAutoFallbackOptOutEnv(currentModel) !== undefined) {
 		return currentModel;
 	}
 	if (!DEFAULT_AUTO_FALLBACK_CONTINUATION_MODELS.has(currentModel)) {
 		return undefined;
 	}
 	for (const model of attempted) {
-		if (DEFAULT_AUTO_FALLBACK_ENTRY_OPT_OUT_ENV[model] !== undefined) {
+		if (getDefaultAutoFallbackOptOutEnv(model) !== undefined) {
 			return model;
 		}
 	}
@@ -489,7 +495,7 @@ export function isDefaultAutoFallbackModel(
 		attempted,
 	);
 	const optOutEnv = entryModel
-		? DEFAULT_AUTO_FALLBACK_ENTRY_OPT_OUT_ENV[entryModel]
+		? getDefaultAutoFallbackOptOutEnv(entryModel)
 		: undefined;
 	return !!optOutEnv && process.env[optOutEnv] !== "1";
 }
@@ -572,7 +578,7 @@ export function resolveUnsupportedCodexFallbackModel(
 		attempted,
 	);
 	const autoFallbackOptOutEnv = autoFallbackEntryModel
-		? DEFAULT_AUTO_FALLBACK_ENTRY_OPT_OUT_ENV[autoFallbackEntryModel]
+		? getDefaultAutoFallbackOptOutEnv(autoFallbackEntryModel)
 		: undefined;
 	const shouldAutoFallbackForDefaultSelector =
 		!!autoFallbackOptOutEnv && process.env[autoFallbackOptOutEnv] !== "1";

@@ -1071,6 +1071,34 @@ describe('Fetch Helpers Module', () => {
 			}
 		});
 
+		it('does not treat inherited object property names as auto-fallback entries', () => {
+			const unsupportedBody = {
+				error: {
+					code: 'model_not_supported_with_chatgpt_account',
+					message: "The 'toString' model is not supported when using Codex with a ChatGPT account.",
+				},
+			};
+			const strictFallback = resolveUnsupportedCodexFallbackModel({
+				requestedModel: 'toString',
+				errorBody: unsupportedBody,
+				attemptedModels: ['toString'],
+				customChain: { toString: ['gpt-6-luna'] },
+				fallbackOnUnsupportedCodexModel: false,
+				fallbackToGpt52OnUnsupportedGpt53: true,
+			});
+			expect(strictFallback).toBeUndefined();
+
+			const policyFallback = resolveUnsupportedCodexFallbackModel({
+				requestedModel: 'toString',
+				errorBody: unsupportedBody,
+				attemptedModels: ['toString'],
+				customChain: { toString: ['gpt-6-luna'] },
+				fallbackOnUnsupportedCodexModel: true,
+				fallbackToGpt52OnUnsupportedGpt53: true,
+			});
+			expect(policyFallback).toBe('gpt-6-luna');
+		});
+
 		it('keeps manual gpt-5.4-pro strict when fallback policy is disabled', () => {
 			const fallback = resolveUnsupportedCodexFallbackModel({
 				requestedModel: 'gpt-5.4-pro',
