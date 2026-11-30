@@ -110,19 +110,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * `codex-rs/core/src/client_common.rs`. Applies to message content and to
  * function/custom tool call outputs.
  */
-function stripImageDetails(items: InputItem[]): void {
-	const stripContent = (content: unknown): void => {
-		if (!Array.isArray(content)) return;
-		for (const entry of content) {
-			if (isRecord(entry) && entry.type === "input_image" && "detail" in entry) {
-				delete entry.detail;
+function stripImageDetails(items: InputItem[]): InputItem[] {
+	// Copy only the objects that actually carry a removable image detail. The
+	// canonical request body stays immutable, but a typical turn has no images
+	// and can reuse every nested object instead of paying for a deep clone.
+	const stripContent = (content: unknown): unknown => {
+		if (!Array.isArray(content)) return content;
+		let copied: unknown[] | undefined;
+		for (let index = 0; index < content.length; index += 1) {
+			const entry = content[index];
+			if (!isRecord(entry) || entry.type !== "input_image" || !("detail" in entry)) {
+				continue;
 			}
+			copied ??= [...content];
+			const stripped = { ...entry };
+			delete stripped.detail;
+			copied[index] = stripped;
 		}
+		return copied ?? content;
 	};
 
-	for (const item of items) {
-		if (!isRecord(item)) continue;
-		stripContent(item.content);
+	let copiedItems: InputItem[] | undefined;
+	for (let index = 0; index < items.length; index += 1) {
+		const item = items[index];
+		if (!item || !isRecord(item)) continue;
+
+		let nextItem = item;
+		const content = stripContent(item.content);
+		if (content !== item.content) {
+			nextItem = { ...nextItem, content };
+		}
 
 		if (
 			item.type === "function_call_output" ||
@@ -130,10 +147,22 @@ function stripImageDetails(items: InputItem[]): void {
 		) {
 			const output = item.output;
 			if (isRecord(output)) {
-				stripContent(output.content);
+				const outputContent = stripContent(output.content);
+				if (outputContent !== output.content) {
+					nextItem = {
+						...nextItem,
+						output: { ...output, content: outputContent },
+					};
+				}
 			}
 		}
+
+		if (nextItem !== item) {
+			copiedItems ??= [...items];
+			copiedItems[index] = nextItem;
+		}
 	}
+	return copiedItems ?? items;
 }
 
 /** Namespace Codex groups top-level function and custom tools under. */
@@ -218,7 +247,7 @@ function instructionsMessage(instructions: string): InputItem {
  * is dropped, as Codex omits the field rather than sending `none`.
  *
  * The canonical transformed body is always kept in the classic shape. The wire
- * shape is a per-attempt, model-dependent view of it, derived from a deep copy
+ * shape is a per-attempt, model-dependent view of it, derived copy-on-write
  * so the canonical body is never mutated.
  *
  * This matters for the unsupported-model fallback: a `gpt-5.6-sol` request that
@@ -232,13 +261,19 @@ export function shapeBodyForModel(body: RequestBody): RequestBody {
 	if (!lite && !("instructions" in body) && body.reasoning?.summary !== "none") {
 		return body;
 	}
-	const shaped = structuredClone(body);
+	// The wire-shape edits are almost entirely top-level: instructions/tools are
+	// moved into a freshly constructed input array and reasoning is shallowly
+	// replaced. Copy only that shell instead of structuredClone()ing every
+	// message, tool schema, and image payload in the request. Image-detail
+	// stripping is copy-on-write inside applyResponsesLite.
+	const shaped: RequestBody = { ...body };
 	if (lite) {
 		applyResponsesLite(shaped);
 	} else {
 		moveInstructionsIntoInput(shaped);
 	}
 	if (shaped.reasoning?.summary === "none") {
+		shaped.reasoning = { ...shaped.reasoning };
 		delete shaped.reasoning.summary;
 	}
 	return shaped;
@@ -293,7 +328,7 @@ export function applyResponsesLite(body: RequestBody): RequestBody {
 	// Lite requests never fan out tool calls.
 	body.parallel_tool_calls = false;
 
-	stripImageDetails(body.input);
+	body.input = stripImageDetails(body.input);
 
 	body.reasoning = { ...body.reasoning, context: "all_turns" };
 

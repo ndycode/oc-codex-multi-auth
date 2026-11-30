@@ -233,6 +233,67 @@ describe("cleanupToolDefinitions", () => {
     expect(JSON.stringify(original)).toBe(originalJson);
   });
 
+  it("drops required entries whose only property definition is undefined", () => {
+    const tools = [{
+      type: "function",
+      function: {
+        name: "test",
+        parameters: {
+          type: "object",
+          properties: {
+            a: { type: "string" },
+            b: undefined,
+          },
+          required: ["a", "b"],
+        },
+      },
+    }];
+
+    const result = cleanupToolDefinitions(tools) as typeof tools;
+    expect(result[0].function.parameters.required).toEqual(["a"]);
+  });
+
+  it("shares unchanged schema branches and copies changed ancestors", () => {
+    const unchanged = { type: "string", description: "already compliant" };
+    const nullable = { type: ["string", "null"], description: "sometimes empty" };
+    const parameters = {
+      type: "object",
+      title: "unsupported title",
+      properties: { unchanged, nullable },
+      required: ["unchanged", "nullable"],
+    };
+    const tools = [{
+      type: "function",
+      function: { name: "test", parameters },
+    }];
+
+    const result = cleanupToolDefinitions(tools) as typeof tools;
+    const cleanedParameters = result[0].function.parameters;
+    expect(cleanedParameters).not.toBe(parameters);
+    const properties = cleanedParameters.properties as Record<string, unknown>;
+    expect(properties.unchanged).toBe(unchanged);
+    expect(properties.nullable).not.toBe(nullable);
+    expect(properties.nullable).toMatchObject({ type: "string" });
+  });
+
+  it("reuses a fully compliant tool object", () => {
+    const tools = [{
+      type: "function",
+      function: {
+        name: "test",
+        parameters: {
+          type: "object",
+          properties: { a: { type: "string" } },
+          required: ["a"],
+        },
+      },
+    }];
+
+    const result = cleanupToolDefinitions(tools) as typeof tools;
+    expect(result[0]).toBe(tools[0]);
+    expect(result).not.toBe(tools);
+  });
+
   it("infers number type for enum with number values", () => {
     const tools = [{
       type: "function",

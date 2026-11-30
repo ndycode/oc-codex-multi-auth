@@ -35,13 +35,24 @@ export function cleanupToolDefinitions(tools: unknown): unknown {
 			return tool;
 		}
 
-		// Clone to avoid mutating original
-		const cleanedTool = JSON.parse(JSON.stringify(tool));
-		if (cleanedTool.function.parameters) {
-			cleanupSchema(cleanedTool.function.parameters);
+		// Copy-on-write: schemas are often large, while only a few nested objects
+		// need normalization. Unchanged branches are shared with the input rather
+		// than paying a full JSON serialize+parse clone for every tool.
+		const parameters = tool.function.parameters;
+		if (!parameters || typeof parameters !== "object") {
+			return tool;
 		}
-
-		return cleanedTool;
+		const cleanedParameters = cleanupSchema(parameters as Record<string, unknown>);
+		if (cleanedParameters === parameters) {
+			return tool;
+		}
+		return {
+			...tool,
+			function: {
+				...tool.function,
+				parameters: cleanedParameters,
+			},
+		};
 	});
 }
 
@@ -86,10 +97,21 @@ export function ensureFunctionToolStrictFalse(tools: unknown): unknown {
 }
 
 /**
- * Recursively cleans up a JSON schema object
+ * Recursively cleans up a JSON schema object, returning the original object
+ * when already compliant and a shallow copy-on-write branch when changed.
  */
-function cleanupSchema(schema: Record<string, unknown>): void {
-	if (!schema || typeof schema !== "object") return;
+function cleanupSchema(schema: Record<string, unknown>): Record<string, unknown> {
+	if (!schema || typeof schema !== "object") return schema;
+
+	let next = schema;
+	let copied = false;
+	const writable = (): Record<string, unknown> => {
+		if (!copied) {
+			next = { ...schema };
+			copied = true;
+		}
+		return next;
+	};
 
 	// 1. Flatten Unions (anyOf -> enum)
 	if (Array.isArray(schema.anyOf)) {
@@ -97,33 +119,35 @@ function cleanupSchema(schema: Record<string, unknown>): void {
 		const allConst = anyOf.every((opt) => "const" in opt);
 		if (allConst && anyOf.length > 0) {
 			const enumValues = anyOf.map((opt) => opt.const);
-			schema.enum = enumValues;
-			delete schema.anyOf;
+			const target = writable();
+			target.enum = enumValues;
+			delete target.anyOf;
 
 			// Infer type from first value if missing
-			if (!schema.type) {
+			if (!target.type) {
 				const firstVal = enumValues[0];
-				if (typeof firstVal === "string") schema.type = "string";
-				else if (typeof firstVal === "number") schema.type = "number";
-				else if (typeof firstVal === "boolean") schema.type = "boolean";
+				if (typeof firstVal === "string") target.type = "string";
+				else if (typeof firstVal === "number") target.type = "number";
+				else if (typeof firstVal === "boolean") target.type = "boolean";
 			}
 		}
 	}
 
 	// 2. Flatten Nullable Types (["string", "null"] -> "string")
-	if (Array.isArray(schema.type)) {
-		const types = schema.type as string[];
+	if (Array.isArray(next.type)) {
+		const types = next.type as string[];
 		const isNullable = types.includes("null");
 		const nonNullTypes = types.filter((t) => t !== "null");
 
 		if (nonNullTypes.length > 0) {
+			const target = writable();
 			// Use the first non-null type (most strict models expect a single string type)
-			schema.type = nonNullTypes[0];
+			target.type = nonNullTypes[0];
 			if (isNullable) {
-				const desc = (schema.description as string) || "";
+				const desc = (target.description as string) || "";
 				// Only append if not already present
 				if (!desc.toLowerCase().includes("nullable")) {
-					schema.description = desc ? `${desc} (nullable)` : "(nullable)";
+					target.description = desc ? `${desc} (nullable)` : "(nullable)";
 				}
 			}
 		}
@@ -131,30 +155,37 @@ function cleanupSchema(schema: Record<string, unknown>): void {
 
 	// 3. Filter 'required' array
 	if (
-		Array.isArray(schema.required) &&
-		schema.properties &&
-		typeof schema.properties === "object"
+		Array.isArray(next.required) &&
+		next.properties &&
+		typeof next.properties === "object"
 	) {
-		const properties = schema.properties as Record<string, unknown>;
-		const required = schema.required as string[];
+		const properties = next.properties as Record<string, unknown>;
+		const required = next.required as string[];
 
 		const validRequired = required.filter((key: string) =>
-			Object.prototype.hasOwnProperty.call(properties, key),
+			Object.prototype.hasOwnProperty.call(properties, key) &&
+			properties[key] !== undefined,
 		);
 
 		if (validRequired.length === 0) {
-			delete schema.required;
+			delete writable().required;
 		} else if (validRequired.length !== required.length) {
-			schema.required = validRequired;
+			writable().required = validRequired;
 		}
 	}
 
-	// 4. Handle empty object parameters
-	if (
-		schema.type === "object" &&
-		(!schema.properties || Object.keys(schema.properties as object).length === 0)
-	) {
-		schema.properties = {
+	// 4. Handle empty object parameters. JSON cloning used by the previous
+	// implementation dropped undefined-valued properties before this check, so
+	// a bag containing only undefined values is still treated as empty.
+	const propertiesBag =
+		next.properties && typeof next.properties === "object"
+			? (next.properties as Record<string, unknown>)
+			: undefined;
+	const hasUsableProperties =
+		propertiesBag !== undefined &&
+		Object.values(propertiesBag).some((value) => value !== undefined);
+	if (next.type === "object" && !hasUsableProperties) {
+		writable().properties = {
 			_placeholder: {
 				type: "boolean",
 				description: "This property is a placeholder and should be ignored.",
@@ -163,25 +194,42 @@ function cleanupSchema(schema: Record<string, unknown>): void {
 	}
 
 	// 5. Remove unsupported keywords
-	delete schema.additionalProperties;
-	delete schema.const;
-	delete schema.title;
-	delete schema.$schema;
+	if ("additionalProperties" in next) delete writable().additionalProperties;
+	if ("const" in next) delete writable().const;
+	if ("title" in next) delete writable().title;
+	if ("$schema" in next) delete writable().$schema;
 
-	// 6. Recurse into properties
-	if (schema.properties && typeof schema.properties === "object") {
-		const props = schema.properties as Record<string, Record<string, unknown>>;
+	// 6. Recurse into properties without mutating the original properties bag
+	if (next.properties && typeof next.properties === "object") {
+		const props = next.properties as Record<string, unknown>;
+		let copiedProps: Record<string, unknown> | undefined;
 		for (const key in props) {
 			const prop = props[key];
-			// istanbul ignore next -- JSON.stringify at line 39 strips undefined values
-			if (prop !== undefined) {
-				cleanupSchema(prop);
+			// istanbul ignore next -- JSON request bodies cannot carry undefined values
+			if (prop === undefined) continue;
+			if (!prop || typeof prop !== "object" || Array.isArray(prop)) continue;
+			const cleaned = cleanupSchema(prop as Record<string, unknown>);
+			if (cleaned !== prop) {
+				copiedProps ??= { ...props };
+				copiedProps[key] = cleaned;
 			}
+		}
+		if (copiedProps) {
+			writable().properties = copiedProps;
 		}
 	}
 
 	// 7. Recurse into array items
-	if (schema.items && typeof schema.items === "object") {
-		cleanupSchema(schema.items as Record<string, unknown>);
+	if (
+		next.items &&
+		typeof next.items === "object" &&
+		!Array.isArray(next.items)
+	) {
+		const cleanedItems = cleanupSchema(next.items as Record<string, unknown>);
+		if (cleanedItems !== next.items) {
+			writable().items = cleanedItems;
+		}
 	}
+
+	return copied ? next : schema;
 }
