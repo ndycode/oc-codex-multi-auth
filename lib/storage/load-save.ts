@@ -678,14 +678,15 @@ export async function migrateOnDiskJsonToKeychainBackup(
   // The random nonce keeps marker names unique even when two migrations land
   // in the same millisecond (the previous timestamp-only suffix let a second
   // marker rename overwrite the first, destroying a rollback artefact). The
-  // zero-padded monotonic segment preserves creation order inside that
-  // millisecond: coarse filesystem timestamps can tie even at nanosecond
-  // precision, while a plain random suffix sorts arbitrarily and can make a
-  // stale crash-recovery marker look newer than the migration that followed.
+  // Compact fixed-width base36 preserves creation order inside that
+  // millisecond without pushing encrypted-filename filesystems (notably
+  // eCryptfs) over their shorter name limits. Coarse filesystem timestamps
+  // can tie even at nanosecond precision, while a plain random suffix sorts
+  // arbitrarily and can make a stale crash-recovery marker look newer.
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const monotonicNs = process.hrtime.bigint().toString().padStart(19, "0");
-  keychainMigrationSequence = (keychainMigrationSequence + 1) % 1_000_000;
-  const sequence = keychainMigrationSequence.toString().padStart(6, "0");
+  const monotonicNs = process.hrtime.bigint().toString(36).padStart(13, "0");
+  keychainMigrationSequence = (keychainMigrationSequence + 1) % 1_296;
+  const sequence = keychainMigrationSequence.toString(36).padStart(2, "0");
   const nonce = randomBytes(3).toString("hex");
   const backup = `${path}.migrated-to-keychain.${timestamp}-${monotonicNs}-${sequence}-${nonce}`;
   try {
