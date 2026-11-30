@@ -199,24 +199,29 @@ describe("warmAccountWindow (#182)", () => {
 	} {
 		let pulls = 0;
 		const encoder = new TextEncoder();
-		const remaining = [...chunks];
-		const stream = new ReadableStream<Uint8Array>({
-			// HWM 0 keeps the producer in lockstep with the consumer (at most
-			// one chunk ahead, and only after the previous chunk is consumed),
-			// so the pull count below measures how far the drain actually
-			// read. A cancelled stream stops pulling, so a drain that bails
-			// early lands at a strictly lower count: consumption, not mere
-			// prefetch, is what the assertions below pin.
-			highWaterMark: 0,
-			pull(controller) {
-				pulls += 1;
-				const next = remaining.shift();
-				if (next !== undefined) controller.enqueue(encoder.encode(next));
-				else controller.close();
+		const encoded = chunks.map((chunk) => encoder.encode(chunk));
+		// A manual reader keeps the test in lockstep with the drain. Both
+		// ReadableStream and Response implementations are free to prefetch
+		// differently across Node versions, which made pull counts flaky.
+		const body = {
+			getReader() {
+				return {
+					async read(): Promise<ReadableStreamReadResult<Uint8Array>> {
+						pulls += 1;
+						const value = encoded[pulls - 1];
+						return value ? { done: false, value } : { done: true, value: undefined };
+					},
+					releaseLock() {
+						// Nothing to release in this test double.
+					},
+				};
 			},
-		});
+			async cancel() {
+				// Cancellation is optional for these assertions; reads prove consumption.
+			},
+		};
 		return {
-			response: new Response(stream, { status: 200 }),
+			response: { ok: true, status: 200, body } as unknown as Response,
 			pulls: () => pulls,
 		};
 	}
@@ -229,13 +234,9 @@ describe("warmAccountWindow (#182)", () => {
 		const fetchImpl = vi.fn(async () => response);
 		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
 		expect(result.status).toBe("opened");
-		// The pre-fix behavior (cancel on the first byte, or read once and
-		// cancel) leaves at most 2 pulls — the cancel stops the pump before a
-		// third can start. The count can only reach 3 once the TERMINAL chunk
-		// has been consumed and the queue drained once past it, so >= 3 is the
-		// consumption proof the reviewer asked for: it cannot be satisfied by
-		// a terminal chunk merely sitting prefetched in the stream's queue.
-		expect(pulls()).toBeGreaterThanOrEqual(3);
+		// Exactly 2 pulls: the first event, then the terminal event. The
+		// pre-fix cancel-first behavior never performs the second read.
+		expect(pulls()).toBe(2);
 	});
 
 	it("does not treat a non-terminal event that merely contains the sentinel text as terminal", async () => {
@@ -250,11 +251,9 @@ describe("warmAccountWindow (#182)", () => {
 		const fetchImpl = vi.fn(async () => response);
 		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
 		expect(result.status).toBe("opened");
-		// Stopping at the delta (the old substring behavior) cancels after at
-		// most 2 pulls. Only a drain that consumed the real terminal frame in
-		// chunk 3 and drained the queue once past it reaches 4 — so >= 4
-		// proves the sentinel text inside a delta cannot stop the drain.
-		expect(pulls()).toBeGreaterThanOrEqual(4);
+		// Exactly 3 pulls proves the drain passed the delta containing the
+		// literal sentinel text and consumed the real terminal frame in chunk 3.
+		expect(pulls()).toBe(3);
 	});
 
 	it("stops on a terminal frame that is split across two transport chunks", async () => {
@@ -271,12 +270,47 @@ describe("warmAccountWindow (#182)", () => {
 		const fetchImpl = vi.fn(async () => response);
 		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
 		expect(result.status).toBe("opened");
-		// Exactly 4: consuming the terminal frame (completed only across
-		// chunks 2-3) drains the queue once, for the trailing pull. A parser
-		// that does not retain the incomplete frame misses the terminal event,
-		// reads on to the heartbeat and reaches 5 — so this pins the
-		// frame-retention behavior precisely.
-		expect(pulls()).toBe(4);
+		// Exactly 3 pulls: the terminal frame completes in chunk 3 and the
+		// drain stops before reading the trailing heartbeat. A parser that does
+		// not retain the incomplete frame reads the heartbeat and reaches 4.
+		expect(pulls()).toBe(3);
+	});
+
+	it("stops on a terminal event framed with CRLF line endings", async () => {
+		const { response, pulls } = terminalSseResponse([
+			`data: ${JSON.stringify({ type: "response.created", response: { status: "in_progress" } })}\r\n\r\n`,
+			`data: ${JSON.stringify({ type: "response.completed", response: { status: "completed" } })}\r\n\r\n`,
+			`data: ${JSON.stringify({ type: "response.in_progress", response: { status: "in_progress" } })}\r\n\r\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+		expect(pulls()).toBe(2);
+	});
+
+	it("carries a trailing CR across chunks so split CRLF counts as one line ending", async () => {
+		const completed = JSON.stringify({ type: "response.completed", response: { status: "completed" } });
+		const { response, pulls } = terminalSseResponse([
+			`data: ${JSON.stringify({ type: "response.created", response: { status: "in_progress" } })}\n\n`,
+			`data: ${completed}\r`,
+			"\n\r\n",
+			`data: ${JSON.stringify({ type: "response.in_progress", response: { status: "in_progress" } })}\n\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+		expect(pulls()).toBe(3);
+	});
+
+	it("treats a bare error event as terminal", async () => {
+		const { response, pulls } = terminalSseResponse([
+			`data: ${JSON.stringify({ type: "error", error: { message: "upstream failed" } })}\n\n`,
+			`data: ${JSON.stringify({ type: "response.in_progress", response: { status: "in_progress" } })}\n\n`,
+		]);
+		const fetchImpl = vi.fn(async () => response);
+		const result = await warmAccountWindow({ ...PARAMS, fetchImpl });
+		expect(result.status).toBe("opened");
+		expect(pulls()).toBe(1);
 	});
 
 	it("treats a stream that closes without a terminal event as opened", async () => {

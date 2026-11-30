@@ -102,6 +102,7 @@ const WARM_TIMEOUT_MS = 15_000;
  * (delimited by a blank line) before inspecting them.
  */
 const TERMINAL_SSE_TYPES: ReadonlySet<string> = new Set([
+	"error",
 	"response.completed",
 	"response.failed",
 	"response.incomplete",
@@ -200,15 +201,36 @@ export async function buildWarmRequestBody(model = WARM_MODEL): Promise<RequestB
  * whole stream history.
  */
 function splitSseFrames(text: string): { frames: string[]; rest: string } {
+	// SSE permits CRLF, LF, or CR line endings. Normalize complete line
+	// endings to LF before looking for the blank-line frame delimiter. A CR at
+	// the end of the decoded text stays raw for one more chunk so a following
+	// LF is treated as part of the same CRLF pair rather than a second line
+	// ending.
+	let normalized = "";
+	let trailingCr = "";
+	for (let index = 0; index < text.length; index += 1) {
+		const char = text[index];
+		if (char !== "\r") {
+			normalized += char;
+			continue;
+		}
+		if (index === text.length - 1) {
+			trailingCr = "\r";
+		} else {
+			normalized += "\n";
+			if (text[index + 1] === "\n") index += 1;
+		}
+	}
+
 	const frames: string[] = [];
-	let rest = text;
+	let rest = normalized;
 	for (;;) {
 		const index = rest.indexOf("\n\n");
 		if (index === -1) break;
 		frames.push(rest.slice(0, index));
 		rest = rest.slice(index + 2);
 	}
-	return { frames, rest };
+	return { frames, rest: rest + trailingCr };
 }
 
 /**
