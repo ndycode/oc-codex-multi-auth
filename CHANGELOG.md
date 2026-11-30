@@ -1195,4 +1195,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dependency bumps: `@opencode-ai` plugin/sdk `1.1.34`, `hono` `4.11.5`, `vitest` `4.0.18`, `@types/node` `25.0.10`, `@typescript-eslint` `8.53.1`.
 - Thanks @andremxmx for reporting the multi-account ID issue. ([#4](https://github.com/ndycode/oc-codex-multi-auth/issues/4))
 - Published under the legacy `opencode-openai-codex-auth-multi` package name, not `oc-chatgpt-multi-auth`.
-
