@@ -22,12 +22,16 @@ import { stripEffortSuffix } from "./effort-suffix.js";
  */
 export function canonicalizeFallbackModelKey(model: string | undefined): string | undefined {
 	if (!model) return undefined;
-	const trimmed = model.trim().toLowerCase();
+	const trimmed = model.trim();
 	if (!trimmed) return undefined;
 	const stripped = trimmed.includes("/")
 		? (trimmed.split("/").pop() ?? trimmed)
 		: trimmed;
-	const withoutEffort = stripEffortSuffix(stripped);
+	// Recognition is case-insensitive so mixed-case known aliases still find
+	// their canonical chain node. The unknown-selector return below keeps the
+	// configured/backend casing verbatim because unknown IDs pass through on the wire.
+	const lookup = stripped.toLowerCase();
+	const withoutEffort = stripEffortSuffix(lookup);
 
 	// Keep legacy alias distinctions (for example gpt-5.3-codex-spark vs gpt-5.3-codex)
 	// while collapsing rejected dated GPT-5.5 release aliases onto the public Codex ids.
@@ -92,7 +96,7 @@ export function canonicalizeFallbackModelKey(model: string | undefined): string 
 	// node; unknown selectors keep their complete suffix so `model` and
 	// `model-high` can carry independent custom rows.
 	if (
-		getNormalizedModel(stripped) === undefined &&
+		getNormalizedModel(lookup) === undefined &&
 		getNormalizedModel(withoutEffort) === undefined
 	) {
 		return stripped;

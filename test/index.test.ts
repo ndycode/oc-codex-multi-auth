@@ -6159,27 +6159,27 @@ describe("OpenAIOAuthPlugin fetch handler", () => {
 			vi.mocked(config.getUnsupportedCodexPolicy).mockReturnValue("fallback");
 			vi.mocked(config.getFallbackOnUnsupportedCodexModel).mockReturnValue(true);
 			vi.spyOn(config, "getUnsupportedCodexFallbackChain").mockReturnValue({
-				"gpt-5-unreleased": ["gpt-6-sol"],
-				"gpt-5-unreleased-high": ["gpt-6-luna"],
+				"Gpt-5-Unreleased": ["gpt-6-sol"],
+				"Gpt-5-Unreleased-high": ["Gpt-6.3-Unreleased-high"],
 			});
 			vi.mocked(globalThis.fetch).mockImplementationOnce(async () => new Response(
 				JSON.stringify({
 					error: {
 						code: "model_not_supported_with_chatgpt_account",
-						message: "The 'gpt-5-unreleased-high' model is not supported when using Codex with a ChatGPT account",
+						message: "The 'Gpt-5-Unreleased-high' model is not supported when using Codex with a ChatGPT account",
 					},
 				}),
 				{ status: 400, headers: { "content-type": "application/json" } },
 			));
 
 			const { sdk } = await setupPlugin();
-			const response = await send(sdk, "gpt-5-unreleased-high");
+			const response = await send(sdk, "Gpt-5-Unreleased-high");
 
 			expect(response.status).toBe(200);
 			const models = vi.mocked(globalThis.fetch).mock.calls.map(
 				([, init]) => JSON.parse(String(init?.body)).model as string,
 			);
-			expect(models).toEqual(["gpt-5-unreleased-high", "gpt-6-luna"]);
+			expect(models).toEqual(["Gpt-5-Unreleased-high", "Gpt-6.3-Unreleased-high"]);
 		});
 	});
 

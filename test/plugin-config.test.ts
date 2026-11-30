@@ -736,6 +736,16 @@ describe('Plugin Configuration', () => {
 			});
 		});
 
+		it('preserves unknown selector casing in keys and targets', () => {
+			expect(getUnsupportedCodexFallbackChain({
+				unsupportedCodexFallbackChain: {
+					'openai/Gpt-5-Unreleased-high': ['openai/Gpt-6.3-Unreleased-high'],
+				},
+			})).toEqual({
+				'Gpt-5-Unreleased-high': ['Gpt-6.3-Unreleased-high'],
+			});
+		});
+
 		it('preserves distinct unknown selectors that differ only by effort suffix', () => {
 			const result = getUnsupportedCodexFallbackChain({
 				unsupportedCodexFallbackChain: {
