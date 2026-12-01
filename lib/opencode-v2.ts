@@ -30,6 +30,7 @@ const providerModule = new URL("./opencode-v2-provider.js", import.meta.url);
 if (!existsSync(providerModule)) providerModule.pathname = providerModule.pathname.replace(/\.js$/, ".ts");
 const providerPackage = `aisdk:${providerModule.href}`;
 const nativeImagePackage = "@opencode/ai/providers/openai/images";
+const subscriptionImageModel = "gpt-image-2";
 
 /** Older supported V2 SDKs have no type field; their inventory is chat-only. */
 function modelType(model: object): string {
@@ -545,19 +546,30 @@ async function setupScopedV2(
 			event.sdk = sdk;
 		}), { providerID: "openai" }));
 		track(await context.model.transform((editor) => {
+			const supportsImages = supportsNativeImages(context.app.version);
+			if (routing.kind === "codex" && supportsImages && providerModels &&
+				!providerModels.has(subscriptionImageModel) && !editor.list("openai").some((model) => String(model.id) === subscriptionImageModel)) {
+				editor.update("openai", subscriptionImageModel, (draft) => {
+					draft.name = "GPT Image 2";
+					// Model type is a host field absent from the minimum SDK's typings.
+					Object.assign(draft, { type: "image" });
+					draft.package = nativeImagePackage;
+					draft.capabilities = { ...draft.capabilities, tools: false, input: ["text", "image"], output: ["image"] };
+				});
+			}
 			for (const model of editor.list("openai")) {
 				if (modelType(model) === "image") {
 					// Custom image protocols remain owned by their provider/plugin.
 					if (model.package && model.package !== "@opencode/ai/providers/openai" && model.package !== nativeImagePackage) continue;
 					editor.update("openai", String(model.id), (draft) => {
-						if (supportsNativeImages(context.app.version)) draft.package = nativeImagePackage;
+						if (supportsImages) draft.package = nativeImagePackage;
 						// API keys and other OAuth methods retain their own endpoint,
 						// headers, enablement and host credential/refresh contract.
 						if (routing.kind === "native") return;
 						// Native media uses the HOST connection, not the rotating chat
 						// pool. Without a host Codex grant, fail closed; never use an
 						// env/API-key fallback to pay for a subscription request.
-						if (routing.kind !== "codex" || !supportsNativeImages(context.app.version)) {
+						if (routing.kind !== "codex" || !supportsImages) {
 							draft.enabled = false;
 							return;
 						}
@@ -565,7 +577,7 @@ async function setupScopedV2(
 						draft.settings = { ...draft.settings, baseURL: `${CODEX_BASE_URL}/codex` };
 						// GPT Image 2 is the built-in Codex image entitlement in 2.2.7.
 						// Additional models need an authoritative account-scoped inventory.
-						if (String(model.modelID) !== "gpt-image-2" && !connectionImageModels.has(String(model.modelID))) draft.enabled = false;
+						if (String(model.modelID) !== subscriptionImageModel && !connectionImageModels.has(String(model.modelID))) draft.enabled = false;
 						const subscriptionHeaders = (given: Record<string, string> | undefined) => {
 							const headers = new Headers(given);
 							headers.set("originator", "opencode");
@@ -596,6 +608,25 @@ async function setupScopedV2(
 			event.language = createV2Language(sdk.responses(event.model.modelID), sdkHeaders.get(sdk));
 		}, { providerID: "openai" }));
 
+		if (supportsNativeImages(context.app.version) && typeof context.tool.hook === "function") {
+			track(await context.tool.hook("execute.before", (event) => run(async () => {
+				if (event.tool !== "generate_image") return;
+				const input = event.input;
+				if (!input || typeof input !== "object" || Array.isArray(input)) return;
+				const active = await readRouting();
+				const matchesActive = () => routing.kind === active.kind && routing.connectionID === active.connectionID && routing.accountID === active.accountID;
+				// A tool call may arrive before the credential event is processed.
+				if (!matchesActive()) await reload();
+				if (!matchesActive()) throw new Error("The active OpenAI connection changed while preparing image generation; retry the request");
+				if (active.kind !== "codex" || ("model" in input && input.model !== undefined)) return;
+				const model = (await context.model.list({ types: ["image"] })).data.find((entry) => entry.providerID === "openai" && entry.id === subscriptionImageModel);
+				if (!matchesActive() || !model?.enabled || modelType(model) !== "image" || model.package !== nativeImagePackage ||
+					model.modelID !== subscriptionImageModel || model.settings?.baseURL !== `${CODEX_BASE_URL}/codex`) {
+					throw new Error(`openai/${subscriptionImageModel} is not available through the selected Codex subscription`);
+				}
+				event.input = { ...input, model: `openai/${subscriptionImageModel}` };
+			})));
+		}
 		track(await context.tool.transform((editor) => {
 			for (const [name, definition] of Object.entries(runtime.tool ?? {})) {
 				const schema = z.object(definition.args);
