@@ -92,13 +92,14 @@ opencode auth login   # OpenAI -> Codex OAuth (Add account — ChatGPT Plus/Pro)
 ### Subscription image generation
 
 On OpenCode 2.2.7+ hosts with the native `@opencode/ai/providers/openai/images` driver,
-select a **Codex OAuth** connection under
-OpenAI and request `openai/gpt-image-2`. The plugin routes generation and edits
-to Codex's subscription endpoint. Images use the host's selected OpenAI account
-and its token refresh; they do not rotate through the chat account pool.
+select a **Codex OAuth** connection under OpenAI. When `generate_image` is called
+without a model, the plugin selects `openai/gpt-image-2` and routes generation and
+edits to Codex's subscription endpoint. An explicit image model choice is
+preserved. Images use the host's selected OpenAI account and its token refresh;
+they do not rotate through the chat account pool.
 
-Only `gpt-image-2` is enabled on this subscription route. Other image models are
-hidden rather than silently replaced. API-key connections retain the standard
+`gpt-image-2` is the built-in subscription model. Additional subscription models
+must be listed in the selected connection's model inventory. API-key connections retain the standard
 image API route and separate API billing. The newer **Sign in with ChatGPT**
 token-sharing flow is separate and currently excludes image generation.
 

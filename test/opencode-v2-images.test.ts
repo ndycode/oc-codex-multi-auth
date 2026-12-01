@@ -45,7 +45,10 @@ function imageHost() {
     };
     for (const fn of providerTransforms) fn(editor);
     providerModels = structuredClone(models);
-    for (const fn of modelTransforms) fn({ list: () => models, update });
+    for (const fn of modelTransforms) fn({ list: () => models, update: (providerID: string, id: string, callback: (draft: typeof image) => void) => {
+      if (!models.some(model => model.id === id)) models.push(Model.Info.default(Provider.ID.make(providerID), Model.ID.make(id)));
+      update(providerID, id, callback);
+    } });
     return snapshot();
   };
   const registration = () => ({ dispose: vi.fn(async () => {}) });
@@ -76,7 +79,7 @@ function imageHost() {
     },
     aisdk: { hook: vi.fn(async (name, callback) => { hooks.set(name, callback); return registration(); }) },
     rpc: { register: vi.fn(async () => registration()) },
-    tool: { transform: vi.fn(async () => registration()) },
+    tool: { transform: vi.fn(async () => registration()), hook: vi.fn(async (name, callback) => { hooks.set(name, callback); return registration(); }) },
     event: { subscribe: vi.fn(async function* ({ signal }: { signal: AbortSignal }) {
       while (!signal.aborted) {
         if (!events.length) await new Promise<void>(resolve => { wake = resolve; signal.addEventListener("abort", resolve, { once: true }); });
@@ -106,6 +109,24 @@ async function start(h: ReturnType<typeof imageHost>) {
 }
 
 describe("V2 native image routing", () => {
+  it("publishes the missing subscription model and defaults native image edits to it", async () => {
+    const h = imageHost();
+    h.sourceModels.pop();
+    const { models } = await start(h);
+    expect(models.find(model => model.id === "gpt-image-2")).toMatchObject({
+      enabled: true,
+      type: "image",
+      capabilities: { input: ["text", "image"], output: ["image"] },
+      settings: { baseURL: "https://chatgpt.com/backend-api/codex" },
+    });
+    const input = { prompt: "FAKE_PROMPT", images: ["reference.png"], path: "result.png" };
+    const event = { tool: "generate_image", input };
+    await h.hooks.get("execute.before")!(event);
+    expect(event.input).toEqual({ ...input, model: "openai/gpt-image-2" });
+    const explicit = { tool: "generate_image", input: { ...input, model: "other/image" } };
+    await h.hooks.get("execute.before")!(explicit);
+    expect(explicit.input.model).toBe("other/image");
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.loadAccounts.mockResolvedValue({ activeIndex: 0, accounts: [{ refreshToken: "FAKE_REFRESH", accessToken: "FAKE_ACCESS" }] });
