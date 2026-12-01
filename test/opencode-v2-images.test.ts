@@ -71,7 +71,9 @@ function imageHost() {
       },
     },
     model: {
-      list: async () => ({ data: models }),
+      list: async ({ types = ["chat"] }: { types?: string[] } = {}) => ({
+        data: models.filter(model => types.includes(String(Reflect.get(model, "type") ?? "chat"))),
+      }),
       transform: async (fn: (editor: unknown) => void) => {
         modelTransforms.push(fn);
         render();
@@ -241,6 +243,21 @@ describe("V2 native image routing", () => {
     await start(h);
     await expect(h.hooks.get("execute.before")!({ tool: "generate_image", input: { prompt: "FAKE_PROMPT" } }))
       .rejects.toThrow("is not available through the selected Codex subscription");
+  });
+
+  it("refreshes the catalog for explicit image requests before returning the original input", async () => {
+    const h = imageHost();
+    h.sourceModels.pop();
+    await start(h);
+    const input = { prompt: "FAKE_PROMPT", model: "openai/gpt-image-2" };
+    const event = { tool: "generate_image", input };
+    h.connection.resolve.mockResolvedValue({ type: "key", key: "FAKE_KEY" });
+    await h.hooks.get("execute.before")!(event);
+    expect(h.snapshot().models.some(model => model.id === "gpt-image-2")).toBe(false);
+    h.connection.resolve.mockResolvedValue(fakeOAuth());
+    await h.hooks.get("execute.before")!(event);
+    expect(h.snapshot().models.some(model => model.id === "gpt-image-2")).toBe(true);
+    expect(event.input).toBe(input);
   });
 
   it("does not fall back to an API environment credential when the selected connection is unresolved", async () => {

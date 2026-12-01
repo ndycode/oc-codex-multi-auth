@@ -612,13 +612,14 @@ async function setupScopedV2(
 			track(await context.tool.hook("execute.before", (event) => run(async () => {
 				if (event.tool !== "generate_image") return;
 				const input = event.input;
-				if (!input || typeof input !== "object" || Array.isArray(input) || ("model" in input && input.model !== undefined)) return;
+				if (!input || typeof input !== "object" || Array.isArray(input)) return;
 				const active = await readRouting();
-				if (active.kind !== "codex") return;
-				const matchesActive = () => routing.kind === "codex" && routing.connectionID === active.connectionID && routing.accountID === active.accountID;
+				const matchesActive = () => routing.kind === active.kind && routing.connectionID === active.connectionID && routing.accountID === active.accountID;
 				// A tool call may arrive before the credential event is processed.
 				if (!matchesActive()) await reload();
-				const model = (await context.model.list()).data.find((entry) => entry.providerID === "openai" && entry.id === subscriptionImageModel);
+				if (!matchesActive()) throw new Error("The active OpenAI connection changed while preparing image generation; retry the request");
+				if (active.kind !== "codex" || ("model" in input && input.model !== undefined)) return;
+				const model = (await context.model.list({ types: ["image"] })).data.find((entry) => entry.providerID === "openai" && entry.id === subscriptionImageModel);
 				if (!matchesActive() || !model?.enabled || modelType(model) !== "image" || model.package !== nativeImagePackage ||
 					model.modelID !== subscriptionImageModel || model.settings?.baseURL !== `${CODEX_BASE_URL}/codex`) {
 					throw new Error(`openai/${subscriptionImageModel} is not available through the selected Codex subscription`);
