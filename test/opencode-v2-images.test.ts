@@ -71,6 +71,7 @@ function imageHost() {
       },
     },
     model: {
+      list: async () => ({ data: models }),
       transform: async (fn: (editor: unknown) => void) => {
         modelTransforms.push(fn);
         render();
@@ -192,6 +193,10 @@ describe("V2 native image routing", () => {
     expect(provider).toEqual(h.sourceProvider);
     await h.hooks.get("sdk")?.({ model: models[0], options: {} });
     expect(loader).not.toHaveBeenCalled();
+    const input = { prompt: "FAKE_PROMPT" };
+    const event = { tool: "generate_image", input };
+    await h.hooks.get("execute.before")!(event);
+    expect(event.input).toBe(input);
   });
 
   it("keeps an unknown OAuth-owned endpoint, headers and model policy", async () => {
@@ -209,6 +214,33 @@ describe("V2 native image routing", () => {
     expect(models[0]!.package).toMatch(/^aisdk:/);
     expect(models[1]!.enabled).toBe(false);
     expect(h.connection.resolve).not.toHaveBeenCalled();
+    const input = { prompt: "FAKE_PROMPT" };
+    const event = { tool: "generate_image", input };
+    await h.hooks.get("execute.before")!(event);
+    expect(event.input).toBe(input);
+  });
+
+  it("honors connection switches before the credential event arrives", async () => {
+    const h = imageHost();
+    await start(h);
+    const input = { prompt: "FAKE_PROMPT" };
+    h.connection.resolve.mockResolvedValue({ type: "key", key: "FAKE_KEY" });
+    const native = { tool: "generate_image", input };
+    await h.hooks.get("execute.before")!(native);
+    expect(native.input).toBe(input);
+    await h.emit();
+    h.connection.resolve.mockResolvedValue(fakeOAuth());
+    const subscription = { tool: "generate_image", input };
+    await h.hooks.get("execute.before")!(subscription);
+    expect(subscription.input).toEqual({ ...input, model: "openai/gpt-image-2" });
+  });
+
+  it("refuses an implicit subscription request when the model uses a custom driver", async () => {
+    const h = imageHost();
+    h.sourceModels[1]!.package = "FAKE_CUSTOM_IMAGES";
+    await start(h);
+    await expect(h.hooks.get("execute.before")!({ tool: "generate_image", input: { prompt: "FAKE_PROMPT" } }))
+      .rejects.toThrow("is not available through the selected Codex subscription");
   });
 
   it("does not fall back to an API environment credential when the selected connection is unresolved", async () => {
