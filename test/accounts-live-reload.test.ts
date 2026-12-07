@@ -151,6 +151,44 @@ describe("accounts live reload", () => {
 		await expect(captured.context!.accountManagerPromiseRef.current).resolves.toBe(manager);
 		expect(JSON.parse(await fs.readFile(path, "utf8")).activeIndex).toBe(1);
 	});
+	it.each([
+		{ operation: "switch", changePath: true },
+		{ operation: "switch", changePath: false },
+		{ operation: "reload", changePath: true },
+	])("does not publish a paused $operation over a newer manager (pool changed: $changePath)", async ({ operation, changePath }) => {
+		const pool = storage(true);
+		pool.accounts.push({ ...pool.accounts[0]!, accountId: "FAKE_A2", refreshToken: "FAKE_A2_REFRESH" });
+		await saveAccounts(pool);
+		const paused = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const load = AccountManager.loadFromDisk;
+		vi.spyOn(AccountManager, "loadFromDisk").mockImplementationOnce(async () => {
+			const stale = await load();
+			paused.resolve();
+			await resume.promise;
+			return stale;
+		});
+		const ctx = captured.context!;
+		const pending = operation === "switch" ? captured.switchAccount!(2, { signal: new AbortController().signal }) : ctx.reloadCachedAccountManager();
+		await paused.promise;
+		try {
+			if (changePath) setStoragePathDirect(join(directory, "other.json"));
+			ctx.invalidateAccountManagerCache();
+			const other = storage(true);
+			other.accounts[0]!.accountId = "FAKE_NEW";
+			await saveAccounts(other);
+			const fresh = await load();
+			ctx.cachedAccountManagerRef.current = fresh;
+			ctx.accountManagerPromiseRef.current = Promise.resolve(fresh);
+			resume.resolve();
+			const result = await pending;
+			if (operation === "switch") expect(result).toEqual({ kind: "changed" });
+			expect(ctx.cachedAccountManagerRef.current).toBe(fresh);
+			await expect(ctx.accountManagerPromiseRef.current).resolves.toBe(fresh);
+			expect(fresh.getCurrentAccount()?.accountId).toBe("FAKE_NEW");
+		} finally { resume.resolve(); }
+	});
+
 	afterEach(async () => {
 		await plugin?.event?.({ event: { type: "server.instance.disposed", properties: { directory } } });
 		await captured.context?.cachedAccountManagerRef.current?.flushPendingSave();

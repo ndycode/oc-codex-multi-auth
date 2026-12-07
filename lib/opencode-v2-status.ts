@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { getStoragePath, loadAccounts } from "./storage.js";
 import { getCurrentProjectRoot } from "./storage/state.js";
 import { createUsageAccountFingerprint } from "./codex-usage.js";
-import { resolveDisplayEmail, resolveSeatSuffixes } from "./account-display.js";
+import { resolveDisplayEmail, resolveSeatSuffixes, seatIsDisclosable } from "./account-display.js";
 import { displayWidth, sanitizeDisplayText } from "./ui/display-text.js";
 import type { AccountStorageV3 } from "./storage/migrations.js";
 
@@ -53,8 +53,8 @@ function accountRows(accounts: AccountStorageV3["accounts"], activeIndex: number
 		if (!customLabel && email && emails.indexOf(email) !== emails.lastIndexOf(email)) {
 			const accountSuffix = sanitizeDisplayText(accountSuffixes[index]);
 			const seatSuffix = sanitizeDisplayText(seatSuffixes[index]);
-			if (accountSuffix) label += ` · id:${accountSuffix}`;
-			if (seatSuffix) label += ` · seat:${seatSuffix}`;
+			if (accountSuffix && seatIsDisclosable(account.accountId?.trim(), !maskEmail)) label += ` · id:${accountSuffix}`;
+			if (seatSuffix && seatIsDisclosable(account.accountUserId?.trim(), !maskEmail)) label += ` · seat:${seatSuffix}`;
 		}
 		return { account, row: { index: index + 1, label, active: index === activeIndex, enabled: account.enabled !== false } };
 	});

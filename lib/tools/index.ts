@@ -90,6 +90,7 @@ export type MutableRef<T> = { current: T };
  * registry. Each tool only destructures the subset it uses.
  */
 export interface ToolContext {
+	readonly accountCacheGeneration: number;
 	// --- Mutable plugin-closure state ---------------------------------------
 	cachedAccountManagerRef: MutableRef<AccountManager | null>;
 	accountManagerPromiseRef: MutableRef<Promise<AccountManager> | null>;

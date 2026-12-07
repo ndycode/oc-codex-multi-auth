@@ -101,7 +101,7 @@ Reads the active account, the shared quota cache (`lib/tui-quota-cache.ts`), and
 On OpenCode 2.0.16+, the default exports' `setup` hooks delegate to `lib/opencode-v2.ts` / `lib/opencode-v2-tui.ts`, which reuse the same V1 runtime factory — one account pool, one request pipeline, two loader contracts.
 
 - `lib/opencode-v2.ts` re-registers the OAuth methods on the `openai` integration, re-points the provider and models at a distinct `aisdk:` package identity (`lib/opencode-v2-provider.ts`), installs `sdk`/`language` hooks that re-apply `store: false` and `reasoning.encrypted_content` and strip server-side conversation references, bridges the `codex-*` tools through `tool.transform`, and registers `CodexStatusRpc` (`lib/opencode-v2-rpc.ts` + `lib/opencode-v2-status.ts`) so remote TUIs need no credentials.
-- `lib/opencode-v2-tui.ts` owns the terminal surface: app poller, `prompt.footer.status`, `sidebar.content`, the `codex.quota.details` / `codex.accounts` palette commands, and `/codex-accounts`.
+- `lib/opencode-v2-tui.ts` owns the terminal surface: app poller, `prompt.footer.status`, `sidebar.content`, quota details, `/codex-accounts`, and `codex.switch` (`/codex-switch`).
 - Each registered location runs in its own `createStorageScope()`, and the adapter stays inert until a pooled account or `openai` OAuth connection exists.
 - Install with `npx -y oc-codex-multi-auth@latest --v2`.
 

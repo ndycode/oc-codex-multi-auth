@@ -172,6 +172,7 @@ export function setupV2Tui(context: Plugin.Context) {
 							warn({
 								invalid: `Account ${index} is not in this pool.`,
 								disabled: `Account ${index} is disabled.`,
+								"saved-disabled": `Selection saved, but account ${index} is now disabled.`,
 								changed: "The account list changed. Reopen the picker.",
 								"save-failed": "The account switch could not be saved.",
 							}[kind]);

@@ -5,6 +5,7 @@
 
 import { tool, type ToolDefinition } from "@opencode-ai/plugin/tool";
 import { loadAccounts, withAccountStorageTransaction } from "../storage.js";
+import { captureStorageScope } from "../storage/state.js";
 import { AccountManager } from "../accounts.js";
 import { logWarn } from "../logger.js";
 import { createUsageAccountFingerprint } from "../codex-usage.js";
@@ -34,15 +35,18 @@ export function createAccountManagerUpdateQueue() {
 }
 
 export function createCodexAccountSwitcher(ctx: ToolContext, enqueue = createAccountManagerUpdateQueue()) {
-	return (index: number, selection?: { fingerprint?: string; signal: AbortSignal }) => enqueue(async () => {
+	type Selection = { fingerprint?: string; signal: AbortSignal };
+	async function apply(index: number, selection: Selection | undefined, isCurrent: () => boolean) {
 		// An in-flight bootstrap can finish with the old selection (and may
 		// itself write repairs). Let it settle before taking the storage lease.
 		selection?.signal.throwIfAborted();
+		if (!isCurrent()) return { kind: "changed" as const };
 		if (!ctx.cachedAccountManagerRef.current) {
 			await ctx.accountManagerPromiseRef.current?.catch(() => undefined);
 		}
 		const outcome = await withAccountStorageTransaction<SwitchOutcome>(async (current, persist) => {
 			selection?.signal.throwIfAborted();
+			if (!isCurrent()) return { kind: "changed" };
 			const targetIndex = index - 1;
 			const account = current?.accounts[targetIndex];
 			if (!current || !Number.isSafeInteger(targetIndex) || !account) {
@@ -53,7 +57,7 @@ export function createCodexAccountSwitcher(ctx: ToolContext, enqueue = createAcc
 			}
 			const incumbent = ctx.cachedAccountManagerRef.current;
 			const acknowledgeDisables = incumbent?.stagePendingDisables(current.accounts);
-			if (selection && account.enabled === false) return { kind: "disabled" };
+			if (account.enabled === false) return { kind: "disabled" };
 
 			account.lastUsed = Date.now();
 			account.lastSwitchReason = "rotation";
@@ -76,6 +80,7 @@ export function createCodexAccountSwitcher(ctx: ToolContext, enqueue = createAcc
 			// Still under the storage lease: retire the old manager before a
 			// queued save can write its selection over the committed switch.
 			// Retired saves keep safety evidence without restoring the old selection.
+			if (!isCurrent()) return { kind: "changed" };
 			const retiredManager = ctx.cachedAccountManagerRef.current;
 			retiredManager?.disposeShutdownHandler();
 			return { kind: "ok", label, retiredManager };
@@ -89,6 +94,8 @@ export function createCodexAccountSwitcher(ctx: ToolContext, enqueue = createAcc
 			logWarn("Failed to clear TUI quota cache after account switch", { error: String(error) });
 		}
 		const previousLoad = ctx.accountManagerPromiseRef.current;
+		const ownsCache = () => isCurrent() && ctx.cachedAccountManagerRef.current === retiredManager &&
+			ctx.accountManagerPromiseRef.current === previousLoad;
 		let reloadedManager: AccountManager;
 		let selectedDisabled = false;
 		try {
@@ -102,6 +109,10 @@ export function createCodexAccountSwitcher(ctx: ToolContext, enqueue = createAcc
 				logWarn("Deferred the retired account manager's save after a switch");
 			}
 			reloadedManager = await AccountManager.loadFromDisk();
+			if (!ownsCache()) {
+				reloadedManager.disposeShutdownHandler();
+				return { kind: "changed" as const };
+			}
 			if (selection) {
 				const active = reloadedManager.getCurrentAccount();
 				if (active?.index !== index - 1) {
@@ -113,18 +124,21 @@ export function createCodexAccountSwitcher(ctx: ToolContext, enqueue = createAcc
 		} catch (error) {
 			// The disk switch is durable. Let the next request retry loading
 			// it rather than reusing the retired manager or its promise.
-			if (ctx.cachedAccountManagerRef.current === retiredManager && ctx.accountManagerPromiseRef.current === previousLoad) {
+			if (ownsCache()) {
 				ctx.cachedAccountManagerRef.current = null;
 				ctx.accountManagerPromiseRef.current = null;
 			}
 			throw error;
 		}
-		const outgoing = ctx.cachedAccountManagerRef.current;
-		if (outgoing !== retiredManager) outgoing?.disposeShutdownHandler();
 		ctx.cachedAccountManagerRef.current = reloadedManager;
 		ctx.accountManagerPromiseRef.current = Promise.resolve(reloadedManager);
-		return selectedDisabled ? { kind: "disabled" as const } : { kind: "ok" as const, label: outcome.label };
-	});
+		return selectedDisabled ? { kind: "saved-disabled" as const } : { kind: "ok" as const, label: outcome.label };
+	}
+	return (index: number, selection?: Selection) => {
+		const pool = captureStorageScope();
+		const generation = ctx.accountCacheGeneration;
+		return enqueue(() => pool.run(() => apply(index, selection, () => pool.isCurrent() && generation === ctx.accountCacheGeneration)));
+	};
 }
 
 export function createCodexSwitchTool(ctx: ToolContext, switchAccount: ReturnType<typeof createCodexAccountSwitcher>): ToolDefinition {
@@ -244,6 +258,7 @@ export function createCodexSwitchTool(ctx: ToolContext, switchAccount: ReturnTyp
 				return `Failed to switch to ${outcome.label}: account storage could not be updated.`;
 			}
 
+			if (outcome.kind === "disabled") return `Account ${resolvedIndex} is disabled.`;
 			if (outcome.kind !== "ok") return "Account selection changed.";
 
 			if (ui.v2Enabled) {

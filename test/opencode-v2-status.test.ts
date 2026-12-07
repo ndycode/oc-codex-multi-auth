@@ -98,6 +98,14 @@ it.each([null, { activeIndex: 0, accounts: [] }])("lists no picker rows for an e
 	expect(mocks.sharedSnapshot).not.toHaveBeenCalled();
 });
 
+it("does not render short account or seat IDs beside colliding masked emails", async () => {
+	const accounts = ["short1", "short2"].map(id => ({
+		email: "shared@example.com", accountId: id, accountUserId: id, refreshToken: `FAKE_${id}`,
+	}));
+	mocks.loadAccounts.mockResolvedValueOnce({ activeIndex: 0, accounts });
+	expect((await readV2SwitchAccounts()).map(row => row.label)).toEqual(["sh***@example.com", "sh***@example.com"]);
+});
+
 it("reports the effective account storage scope", async () => {
 	mocks.overview.mockResolvedValue(null);
 	expect((await readV2Status({ width: 80 })).accountStorage).toBe("global");

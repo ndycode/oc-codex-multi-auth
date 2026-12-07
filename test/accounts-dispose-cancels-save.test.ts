@@ -95,6 +95,81 @@ afterEach(async () => {
 });
 
 describe("AccountManager.disposeShutdownHandler", () => {
+	it("does not stage the incumbent pool's pending disables into a new pool", async () => {
+		const stored = storageOf(ON_DISK_ACCOUNTS);
+		const incumbent = new AccountManager(undefined, stored);
+		managers.push(incumbent);
+		incumbent.disableAccountsByWorkspaceIdentity(incumbent.getAccountAt(1)!);
+		incumbent.saveToDiskDebounced(60_000);
+		const otherPath = `${TEST_STORAGE_PATH}.other`;
+		setStoragePathDirect(otherPath);
+		try {
+			await saveAccounts(stored);
+			const cachedAccountManagerRef = { current: incumbent };
+			const switchAccount = createCodexAccountSwitcher({
+				cachedAccountManagerRef, accountManagerPromiseRef: { current: Promise.resolve(incumbent) },
+				resolveMaskEmail: () => true, formatCommandAccountLabel: () => "Fixture",
+			} as ToolContext);
+			await expect(switchAccount(2, { signal: new AbortController().signal })).resolves.toMatchObject({ kind: "ok" });
+			managers.push(cachedAccountManagerRef.current);
+			expect(cachedAccountManagerRef.current.getCurrentAccount()?.enabled).not.toBe(false);
+			expect((await readStored()).accounts[1]?.enabled).toBe(false);
+		} finally {
+			setStoragePathDirect(TEST_STORAGE_PATH);
+			await fs.rm(otherPath, { force: true });
+		}
+	});
+
+	it.each([
+		{ relogin: false, changePath: false },
+		{ relogin: false, changePath: true },
+		{ relogin: true, changePath: true },
+	])("delivers a late disable only to the matching live credential ($relogin, $changePath)", async ({ relogin, changePath }) => {
+		const stored = storageOf(ON_DISK_ACCOUNTS);
+		stored.accounts[0]!.accountId = "FAKE_ID";
+		await saveAccounts(stored);
+		const manager = await AccountManager.loadFromDisk();
+		managers.push(manager);
+		const account = manager.getAccountAt(0)!;
+		if (relogin) {
+			stored.accounts[0]!.refreshToken = "FAKE_RELOGIN";
+			await saveAccounts(stored);
+		}
+		const cachedAccountManagerRef = { current: manager };
+		const switchAccount = createCodexAccountSwitcher({
+			cachedAccountManagerRef, accountManagerPromiseRef: { current: Promise.resolve(manager) },
+			resolveMaskEmail: () => true, formatCommandAccountLabel: () => "Fixture",
+		} as ToolContext);
+		await expect(switchAccount(2, { signal: new AbortController().signal })).resolves.toMatchObject({ kind: "ok" });
+		const successor = cachedAccountManagerRef.current;
+		managers.push(successor);
+		expect(successor.getSelectionExplainability("codex")[0]?.eligible).toBe(true);
+		// Global and project pools may contain identical credentials. Move the
+		// ambient path before the old request finishes; neither the durable
+		// write nor its in-memory notification belongs to the other pool.
+		const otherPath = `${TEST_STORAGE_PATH}.other`;
+		setStoragePathDirect(otherPath);
+		try {
+			await saveAccounts(stored);
+			const other = await AccountManager.loadFromDisk();
+			managers.push(other);
+			if (!changePath) setStoragePathDirect(TEST_STORAGE_PATH);
+			expect(manager.disableAccountsByWorkspaceIdentity(account)).toBe(1);
+			manager.saveToDiskDebounced(60_000);
+			await manager.flushPendingSave();
+			expect(other.getSelectionExplainability("codex")[0]?.eligible).toBe(true);
+			const otherDisk = JSON.parse(await fs.readFile(otherPath, "utf8")) as AccountStorageV3;
+			expect(otherDisk.accounts[0]?.enabled).not.toBe(false);
+		} finally {
+			setStoragePathDirect(TEST_STORAGE_PATH);
+			await fs.rm(otherPath, { force: true });
+		}
+		const persisted = await readStored();
+		expect(persisted.accounts[0]?.enabled === false).toBe(!relogin);
+		expect(successor.getSelectionExplainability("codex")[0]?.eligible).toBe(relogin);
+		expect(successor.getCurrentAccount()?.index).toBe(1);
+	});
+
 	it("rejects a pending-disabled switch target without replacing the saved selection", async () => {
 		const manager = new AccountManager(undefined, storageOf(ON_DISK_ACCOUNTS));
 		managers.push(manager);

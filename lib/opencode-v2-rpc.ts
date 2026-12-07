@@ -23,7 +23,7 @@ export const CodexStatusRpc = Rpc.define({
 		},
 		switchAccount: {
 			input: z.object({ index: z.number().int().positive(), fingerprint: z.string().regex(/^[0-9a-f]{16}$/).optional() }),
-			output: z.object({ kind: z.enum(["ok", "invalid", "disabled", "changed", "save-failed"]) }),
+			output: z.object({ kind: z.enum(["ok", "invalid", "disabled", "saved-disabled", "changed", "save-failed"]) }),
 		},
 	},
 	events: {},

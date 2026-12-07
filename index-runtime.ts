@@ -27,7 +27,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { watchFile, unwatchFile } from "node:fs";
 import { writeFileAtomic } from "./lib/storage/atomic-write.js";
 import { consumeLastWrittenAccountsDigest } from "./lib/storage/load-save.js";
-import { subscribeToStoragePathChanges } from "./lib/storage/state.js";
+import { captureStorageScope, subscribeToStoragePathChanges } from "./lib/storage/state.js";
 import { isKeychainOptInEnabled } from "./lib/storage/keychain.js";
 import { AnyAccountStorageSchema } from "./lib/schemas.js";
 import { registerCleanup, unregisterCleanup } from "./lib/shutdown.js";
@@ -1932,7 +1932,9 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 			}
 		};
 
+		let accountCacheGeneration = 0;
 		const invalidateAccountManagerCache = (clearedSnapshots?: Readonly<AccountStorageV3["accounts"]>): void => {
+			accountCacheGeneration++;
 			// Retire before flushing: keep disk membership authoritative while
 			// publishing queued rate-limit evidence through the volatile merge.
 			const previous = cachedAccountManager;
@@ -1998,6 +2000,9 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 		const reloadCachedAccountManager = (): Promise<void> => enqueueAccountManagerUpdate(async () => {
 			if (!cachedAccountManager) return;
 			const previous = cachedAccountManager;
+			const pool = captureStorageScope();
+			const generation = accountCacheGeneration;
+			const stillCurrent = () => pool.isCurrent() && generation === accountCacheGeneration && previous === cachedAccountManager;
 			// Flush the outgoing manager's pending debounced save BEFORE reading
 			// fresh disk state. Otherwise a queued save from `previous` can fire
 			// after this reload and silently overwrite the single-use refresh
@@ -2012,7 +2017,12 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 				);
 			}
 			try {
+				if (!stillCurrent()) return;
 				const reloadedManager = await AccountManager.loadFromDisk();
+				if (!stillCurrent()) {
+					reloadedManager.disposeShutdownHandler();
+					return;
+				}
 				if (isUntrustworthyEmptyReload(previous, reloadedManager)) {
 					reloadedManager.disposeShutdownHandler();
 					logWarn(
@@ -2042,9 +2052,11 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 		 * incumbent the refusing request kept serving is passed in instead.
 		 */
 		const repopulateAccountManagerCache = async (incumbent: AccountManager): Promise<void> => {
+			const pool = captureStorageScope();
+			const generation = accountCacheGeneration;
 			try {
 				const reloaded = await AccountManager.loadFromDisk();
-				if (cachedAccountManager) {
+				if (!pool.isCurrent() || generation !== accountCacheGeneration || cachedAccountManager) {
 					// Another actor repopulated first; the late load is stale and
 					// retires for the same reason the fetch path retires it.
 					if (cachedAccountManager !== reloaded) reloaded.disposeShutdownHandler();
@@ -2350,6 +2362,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 		const disposeRuntime = async (): Promise<void> => {
 			if (runtimeDisposed) return;
 			runtimeDisposed = true;
+			accountCacheGeneration++;
 			quotaMonitor.dispose();
 			rotationMonitor.dispose();
 			disposeAccountsWatcher();
@@ -2426,6 +2439,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 		// `.current` propagate to the outer closure without exposing the raw
 		// variables (RC-1 Phase 2; see lib/tools/index.ts).
 		const ctx: ToolContext = {
+			get accountCacheGeneration() { return accountCacheGeneration; },
 			cachedAccountManagerRef: {
 				get current() {
 					return cachedAccountManager;

@@ -4,6 +4,7 @@ import { MODEL_FAMILIES } from "../lib/prompts/codex.js";
 import { createCodexAccountSwitcher, createCodexSwitchTool } from "../lib/tools/codex-switch.js";
 import type { ToolContext } from "../lib/tools/index.js";
 import type { AccountStorageV3 } from "../lib/storage/migrations.js";
+import { createStorageScope, setStoragePathDirect } from "../lib/storage/state.js";
 
 const mocks = vi.hoisted(() => ({ load: vi.fn(), transaction: vi.fn(), persist: vi.fn(), clear: vi.fn(), reload: vi.fn() }));
 vi.mock("../lib/storage.js", () => ({ loadAccounts: mocks.load, withAccountStorageTransaction: mocks.transaction }));
@@ -115,6 +116,16 @@ describe("Codex account switch transaction", () => {
 		await expect(ctx.accountManagerPromiseRef.current).resolves.toBe(refreshed);
 	});
 
+	it("rejects a queued switch if the pool changed away and back before dispatch", () => createStorageScope()(async () => {
+		setStoragePathDirect("/tmp/FAKE_A.json");
+		const switchAccount = createCodexAccountSwitcher(ctx);
+		const queued = switchAccount(2, { signal });
+		setStoragePathDirect("/tmp/FAKE_B.json");
+		setStoragePathDirect("/tmp/FAKE_A.json");
+		await expect(queued).resolves.toEqual({ kind: "changed" });
+		expect(mocks.persist).not.toHaveBeenCalled();
+	}));
+
 	it("leaves the committed selection intact and allows another load after a stale readback", async () => {
 		const dispose = vi.fn();
 		mocks.reload.mockResolvedValueOnce({ getCurrentAccount: () => ({ index: 0 }), disposeShutdownHandler: dispose });
@@ -132,9 +143,18 @@ describe("Codex account switch transaction", () => {
 		await expect(switchAccount(2, { fingerprint, signal })).resolves.toMatchObject({ kind: "changed" });
 		pool.accounts[1]!.enabled = false;
 		await expect(switchAccount(2, { signal })).resolves.toMatchObject({ kind: "disabled" });
+		await expect(switchAccount(2)).resolves.toMatchObject({ kind: "disabled" });
 		await expect(switchAccount(3, { signal })).resolves.toMatchObject({ kind: "invalid" });
 		expect(pool.activeIndex).toBe(0);
 		expect(mocks.persist).not.toHaveBeenCalled();
 		expect(mocks.clear).not.toHaveBeenCalled();
+	});
+
+	it("distinguishes a disable after the selection was saved from a rejected selection", async () => {
+		const loaded = { getCurrentAccount: () => ({ index: 1, enabled: false }) };
+		mocks.reload.mockResolvedValueOnce(loaded);
+		await expect(createCodexAccountSwitcher(ctx)(2, { signal })).resolves.toEqual({ kind: "saved-disabled" });
+		expect(pool.activeIndex).toBe(1);
+		expect(ctx.cachedAccountManagerRef.current).toBe(loaded);
 	});
 });

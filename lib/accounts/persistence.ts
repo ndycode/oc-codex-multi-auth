@@ -16,6 +16,7 @@ import {
 	type AccountStorageV3,
 } from "../storage.js";
 import { getWorkspaceIdentityKey } from "../storage/identity.js";
+import { captureStorageScope, getStoragePath } from "../storage/state.js";
 import { nowMs } from "../utils.js";
 import { clampNonNegativeInt } from "./rate-limits.js";
 import { appendAutoDisableNote, hasMissingScopeReauthNote, type AccountState, type ManagedAccount } from "./state.js";
@@ -33,12 +34,18 @@ type PendingDisable = {
 	marker: Parameters<typeof appendAutoDisableNote>[1];
 };
 
-function applyPendingDisable(record: AccountMetadataV3, disable: PendingDisable): void {
+function applyPendingDisable(record: Pick<AccountMetadataV3, "enabled" | "accountNote">, disable: PendingDisable): void {
 	record.enabled = false;
 	record.accountNote = appendAutoDisableNote(record.accountNote, disable.marker);
 }
 
 export class AccountPersistence {
+	// A local write is deliberately ignored by the file watcher (and keychains
+	// have no watcher). Deliver durable disables to already-loaded snapshots,
+	// including one still hydrating before publication, without retaining them.
+	private static readonly live = new Set<WeakRef<AccountPersistence>>();
+	private readonly self = new WeakRef(this);
+	private readonly pool = captureStorageScope();
 	private saveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 	private pendingSave: Promise<void> | null = null;
 	private shutdownHandler: (() => Promise<void>) | null = null;
@@ -56,20 +63,47 @@ export class AccountPersistence {
 	private externalReloadSnapshot?: Map<string, Pick<AccountMetadataV3,
 		"rateLimitResetTimes" | "coolingDownUntil" | "quotaExhaustedUntil" | "quotaExhaustedStampAt">>;
 
-	constructor(private readonly state: AccountState) {}
+	constructor(private readonly state: AccountState) {
+		for (const ref of AccountPersistence.live) if (!ref.deref()) AccountPersistence.live.delete(ref);
+		AccountPersistence.live.add(this.self);
+	}
+
+	private deliverDisables(records: readonly AccountMetadataV3[], pending: ReadonlyMap<string, PendingDisable>): void {
+		if (!pending.size) return;
+		const committed = new Map<string, PendingDisable>();
+		for (const record of records) {
+			const key = getWorkspaceIdentityKey(record);
+			const disable = pending.get(key);
+			if (record.enabled === false && disable?.refreshToken === record.refreshToken) committed.set(key, disable);
+		}
+		for (const ref of AccountPersistence.live) {
+			const peer = ref.deref();
+			if (!peer || peer.pool.path !== this.pool.path) continue;
+			for (const account of peer.state.accounts) {
+				const disable = committed.get(getWorkspaceIdentityKey(account));
+				if (disable?.refreshToken === account.refreshToken) applyPendingDisable(account, disable);
+			}
+		}
+	}
 
 	markAccountDisabled(account: ManagedAccount, marker: PendingDisable["marker"]): void {
 		this.pendingDisabledAccounts.set(getWorkspaceIdentityKey(account), { refreshToken: account.refreshToken, marker });
 	}
 
 	stagePendingDisables(accounts: readonly AccountMetadataV3[]): () => void {
+		// The switch transaction can belong to a newly selected pool while the
+		// cached manager still belongs to its predecessor.
+		if (this.pool.path !== getStoragePath()) return () => {};
 		const pending = new Map(this.pendingDisabledAccounts);
 		for (const account of accounts) {
 			const disable = pending.get(getWorkspaceIdentityKey(account));
 			if (disable?.refreshToken === account.refreshToken) applyPendingDisable(account, disable);
 		}
 		// Acknowledge only after the caller has durably saved this snapshot.
-		return () => this.clearSavedDisables(pending);
+		return () => {
+			this.deliverDisables(accounts, pending);
+			this.clearSavedDisables(pending);
+		};
 	}
 
 	async saveToDisk(repairScopes = false): Promise<void> {
@@ -128,7 +162,7 @@ export class AccountPersistence {
 		// persisting. Membership comes from disk: another process may have
 		// added an account before this manager's file watcher reloads it, or
 		// explicitly removed one that this manager still holds in memory.
-		await withAccountStorageTransaction(async (current, persist) => {
+		await this.pool.run(() => withAccountStorageTransaction(async (current, persist) => {
 			const pendingDisables = new Map(this.pendingDisabledAccounts);
 			if (this.disposed) {
 				// Disposal landed while this save was already in flight — after
@@ -137,7 +171,10 @@ export class AccountPersistence {
 				// so persisting it wholesale would delete whatever the successor
 				// has since loaded or added. Degrade to the volatile merge, which
 				// keeps safety state without touching membership or selection.
-				if (current) await persist(this.mergeVolatileState(current, pendingDisables));
+				if (!current) return;
+				const merged = this.mergeVolatileState(current, pendingDisables);
+				await persist(merged);
+				this.deliverDisables(merged.accounts, pendingDisables);
 				this.clearSavedDisables(pendingDisables);
 				return;
 			}
@@ -200,9 +237,10 @@ export class AccountPersistence {
 				}
 			}
 			await persist(storage);
+			this.deliverDisables(storage.accounts, pendingDisables);
 			this.clearSavedDisables(pendingDisables);
 			this.state.consumeAddedAccountIdentities();
-		});
+		}));
 	}
 
 	private clearSavedDisables(saved: ReadonlyMap<string, PendingDisable>): void {
@@ -598,6 +636,7 @@ export class AccountPersistence {
 	 * already fired must still be marked here.
 	 */
 	disposeShutdownHandler(externalReload = false, clearedSnapshots?: readonly AccountMetadataV3[]): void {
+		AccountPersistence.live.delete(this.self);
 		if (clearedSnapshots) {
 			this.externalReloadSnapshot = new Map(clearedSnapshots.map((account) => [
 				getWorkspaceIdentityKey(account),
