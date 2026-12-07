@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
 	promptStatus: vi.fn(),
 	resetsParams: vi.fn(),
 	sharedSnapshot: vi.fn(),
+	loadAccounts: vi.fn(),
 	projectRoot: null as string | null,
 	freshSnapshot: true,
 	quotaStatus: undefined as Record<string, unknown> | undefined,
@@ -20,10 +21,7 @@ vi.mock("../lib/config.js", async (original) => ({
 }));
 vi.mock("../lib/storage.js", () => ({
 	getStoragePath: () => "/tmp/opencode/accounts.json",
-	loadAccounts: async () => ({ activeIndex: 1, accounts: [
-		{ email: "first@example.com", refreshToken: "private-refresh", accessToken: "private-access", enabled: false },
-		{ accountLabel: "Work", email: "second@example.com", refreshToken: "another-refresh" },
-	] }),
+	loadAccounts: mocks.loadAccounts,
 }));
 vi.mock("../lib/storage/state.js", () => ({
 	getCurrentProjectRoot: () => mocks.projectRoot,
@@ -51,7 +49,7 @@ vi.mock("../lib/tui-status.js", async (original) => {
 			mocks.realFormat ? real.formatQuotaOverviewStatusLines(params) : ["pool 40%"],
 	};
 });
-import { readV2Status, resetV2StatusThrottle } from "../lib/opencode-v2-status.js";
+import { readV2Status, readV2SwitchAccounts, resetV2StatusThrottle } from "../lib/opencode-v2-status.js";
 import { resolveDisplayEmail } from "../lib/account-display.js";
 import { createUsageAccountFingerprint } from "../lib/codex-usage.js";
 import { displayWidth } from "../lib/ui/display-text.js";
@@ -62,9 +60,42 @@ beforeEach(() => {
 	mocks.cachedOverview.mockReset();
 	mocks.sharedSnapshot.mockReset();
 	mocks.sharedSnapshot.mockResolvedValue(null);
+	mocks.loadAccounts.mockReset().mockResolvedValue({ activeIndex: 1, accounts: [
+		{ email: "first@example.com", refreshToken: "private-refresh", accessToken: "private-access", enabled: false },
+		{ accountLabel: "Work", email: "second@example.com", refreshToken: "another-refresh" },
+	] });
 	mocks.quotaStatus = undefined;
 	mocks.projectRoot = null;
 	mocks.freshSnapshot = true;
+});
+
+it("lists the real picker rows with masked, disambiguated identities and no quota I/O", async () => {
+	const base = { email: "shared@example.com", accountId: "FAKE_WORKSPACE_000001" };
+	const accounts = [
+		{ ...base, accountUserId: "FAKE_MEMBER_111111", refreshToken: "FAKE_REFRESH_A", accessToken: "FAKE_ACCESS_A", enabled: false },
+		{ ...base, accountUserId: "FAKE_MEMBER_222222", refreshToken: "FAKE_REFRESH_B" },
+		{ ...base, accountId: "FAKE_WORKSPACE_000002", refreshToken: "FAKE_REFRESH_C" },
+		{ ...base, accountLabel: "Work", refreshToken: "FAKE_REFRESH_D" },
+	];
+	mocks.loadAccounts.mockResolvedValueOnce({ activeIndex: 1, accounts });
+	const rows = await readV2SwitchAccounts();
+	expect(rows).toEqual([
+		{ index: 1, active: false, enabled: false, label: "sh***@example.com · id:000001 · seat:111111", fingerprint: expect.stringMatching(/^[0-9a-f]{16}$/) },
+		{ index: 2, active: true, enabled: true, label: "sh***@example.com · id:000001 · seat:222222", fingerprint: expect.stringMatching(/^[0-9a-f]{16}$/) },
+		{ index: 3, active: false, enabled: true, label: "sh***@example.com · id:000002", fingerprint: expect.stringMatching(/^[0-9a-f]{16}$/) },
+		{ index: 4, active: false, enabled: true, label: "Work", fingerprint: expect.stringMatching(/^[0-9a-f]{16}$/) },
+	]);
+	expect(JSON.stringify(rows)).not.toMatch(/FAKE_REFRESH|FAKE_ACCESS|shared@example\.com/);
+	expect(mocks.overview).not.toHaveBeenCalled();
+	expect(mocks.cachedOverview).not.toHaveBeenCalled();
+	expect(mocks.sharedSnapshot).not.toHaveBeenCalled();
+});
+
+it.each([null, { activeIndex: 0, accounts: [] }])("lists no picker rows for an empty pool (%j)", async (pool) => {
+	mocks.loadAccounts.mockResolvedValueOnce(pool);
+	await expect(readV2SwitchAccounts()).resolves.toEqual([]);
+	expect(mocks.overview).not.toHaveBeenCalled();
+	expect(mocks.sharedSnapshot).not.toHaveBeenCalled();
 });
 
 it("reports the effective account storage scope", async () => {

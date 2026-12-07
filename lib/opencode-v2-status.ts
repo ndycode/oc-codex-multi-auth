@@ -6,9 +6,9 @@ import { dirname, join } from "node:path";
 import { getStoragePath, loadAccounts } from "./storage.js";
 import { getCurrentProjectRoot } from "./storage/state.js";
 import { createUsageAccountFingerprint } from "./codex-usage.js";
-import { resolveDisplayEmail } from "./account-display.js";
+import { resolveDisplayEmail, resolveSeatSuffixes } from "./account-display.js";
 import { displayWidth, sanitizeDisplayText } from "./ui/display-text.js";
-import type { AccountMetadataV3 } from "./storage/migrations.js";
+import type { AccountStorageV3 } from "./storage/migrations.js";
 
 /** Same cadence as the V1 prompt status poll. */
 const OVERVIEW_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
@@ -42,22 +42,30 @@ async function loadPoolOverview(cachePath: string): Promise<PoolOverview> {
 	return entry.snapshot;
 }
 
-function accountRow(account: AccountMetadataV3, index: number, activeIndex: number | undefined, maskEmail: boolean) {
-	return {
-		index: index + 1,
-		label: sanitizeDisplayText(account.accountLabel) ??
-			sanitizeDisplayText(resolveDisplayEmail(account.email, maskEmail)) ?? `Account ${index + 1}`,
-		active: index === activeIndex,
-		enabled: account.enabled !== false,
-	};
+function accountRows(accounts: AccountStorageV3["accounts"], activeIndex: number | undefined, maskEmail: boolean) {
+	const emails = accounts.map((account) => sanitizeDisplayText(resolveDisplayEmail(account.email, maskEmail)));
+	const accountSuffixes = resolveSeatSuffixes(accounts.map((account) => account.accountId));
+	const seatSuffixes = resolveSeatSuffixes(accounts.map((account) => account.accountUserId));
+	return accounts.map((account, index) => {
+		const email = emails[index];
+		const customLabel = sanitizeDisplayText(account.accountLabel);
+		let label = customLabel ?? email ?? `Account ${index + 1}`;
+		if (!customLabel && email && emails.indexOf(email) !== emails.lastIndexOf(email)) {
+			const accountSuffix = sanitizeDisplayText(accountSuffixes[index]);
+			const seatSuffix = sanitizeDisplayText(seatSuffixes[index]);
+			if (accountSuffix) label += ` · id:${accountSuffix}`;
+			if (seatSuffix) label += ` · seat:${seatSuffix}`;
+		}
+		return { account, row: { index: index + 1, label, active: index === activeIndex, enabled: account.enabled !== false } };
+	});
 }
 
 /** The picker needs saved selection and display labels, not a quota poll. */
 export async function readV2SwitchAccounts() {
 	const pool = await loadAccounts();
 	const maskEmail = getCodexTuiMaskEmail(loadPluginConfig());
-	return (pool?.accounts ?? []).map((account, index) => ({
-		...accountRow(account, index, pool?.activeIndex, maskEmail),
+	return accountRows(pool?.accounts ?? [], pool?.activeIndex, maskEmail).map(({ row, account }) => ({
+		...row,
 		fingerprint: createUsageAccountFingerprint(account),
 	}));
 }
@@ -122,9 +130,9 @@ export async function readV2Status({ width }: { width: number }) {
 		text,
 		glyphMode,
 		accountStorage: getCurrentProjectRoot() ? "project" as const : "global" as const,
-		accounts: (pool?.accounts ?? []).map((account, index) => accountRow(
-			account, index, servingIndex !== undefined && servingIndex >= 0 ? servingIndex : pool?.activeIndex, maskEmail,
-		)),
+		accounts: accountRows(
+			pool?.accounts ?? [], servingIndex !== undefined && servingIndex >= 0 ? servingIndex : pool?.activeIndex, maskEmail,
+		).map(({ row }) => row),
 		details: formatQuotaDetailsText(quota, Date.now(), { quotaDisplay, maskEmail: getCodexTuiMaskEmailInQuotaDetails(config) }),
 		showFor: status.showFor,
 	};

@@ -25,6 +25,13 @@ type SwitchOutcome =
 
 export function createCodexAccountSwitcher(ctx: ToolContext) {
 	return async (index: number, selection?: { fingerprint?: string; signal: AbortSignal }) => {
+		// An in-flight bootstrap can finish with the old selection (and may
+		// itself write repairs). Let it settle before taking the storage lease.
+		selection?.signal.throwIfAborted();
+		if (!ctx.cachedAccountManagerRef.current) {
+			await ctx.accountManagerPromiseRef.current?.catch(() => undefined);
+		}
+		let retiredManager: AccountManager | null = null;
 		const outcome = await withAccountStorageTransaction<SwitchOutcome>(async (current, persist) => {
 			selection?.signal.throwIfAborted();
 			const targetIndex = index - 1;
@@ -54,6 +61,11 @@ export function createCodexAccountSwitcher(ctx: ToolContext) {
 				logWarn("Failed to save account switch", { error: String(error) });
 				return { kind: "save-failed", label };
 			}
+			// Still under the storage lease: retire the old manager before a
+			// queued save can write its selection over the committed switch.
+			// Retirement preserves pending rate-limit and cooldown evidence.
+			retiredManager = ctx.cachedAccountManagerRef.current;
+			retiredManager?.disposeShutdownHandler();
 			return { kind: "ok", label };
 		});
 		if (outcome.kind !== "ok") return outcome;
@@ -63,11 +75,27 @@ export function createCodexAccountSwitcher(ctx: ToolContext) {
 		} catch (error) {
 			logWarn("Failed to clear TUI quota cache after account switch", { error: String(error) });
 		}
-		if (ctx.cachedAccountManagerRef.current) {
-			const reloadedManager = await AccountManager.loadFromDisk();
-			ctx.cachedAccountManagerRef.current = reloadedManager;
-			ctx.accountManagerPromiseRef.current = Promise.resolve(reloadedManager);
+		const previousLoad = ctx.accountManagerPromiseRef.current;
+		let reloadedManager: AccountManager;
+		try {
+			reloadedManager = await AccountManager.loadFromDisk();
+			if (selection && reloadedManager.getCurrentAccount()?.index !== index - 1) {
+				reloadedManager.disposeShutdownHandler();
+				throw new Error("The selection was saved, but the active account could not be confirmed.");
+			}
+		} catch (error) {
+			// The disk switch is durable. Let the next request retry loading
+			// it rather than reusing the retired manager or its promise.
+			if (ctx.cachedAccountManagerRef.current === retiredManager && ctx.accountManagerPromiseRef.current === previousLoad) {
+				ctx.cachedAccountManagerRef.current = null;
+				ctx.accountManagerPromiseRef.current = null;
+			}
+			throw error;
 		}
+		const outgoing = ctx.cachedAccountManagerRef.current;
+		if (outgoing !== retiredManager) outgoing?.disposeShutdownHandler();
+		ctx.cachedAccountManagerRef.current = reloadedManager;
+		ctx.accountManagerPromiseRef.current = Promise.resolve(reloadedManager);
 		return outcome;
 	};
 }

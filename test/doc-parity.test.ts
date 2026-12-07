@@ -372,6 +372,8 @@ describe("runtime documentation parity", () => {
 					"25 OpenCode tools",
 					"`codex-list`, `codex-switch`, `codex-warm`",
 					"every registered `codex-*` tool is its own file under `lib/tools/`",
+					"`CodexStatusRpc` (`status`, `listAccounts`, `switchAccount`)",
+					"`codex.switch` (`/codex-switch`)",
 				],
 			],
 			[
@@ -387,6 +389,10 @@ describe("runtime documentation parity", () => {
 					"Confirm commands exist in `lib/tools/index.ts`",
 					"test/tools-codex-*.test.ts",
 				],
+			],
+			[
+				"lib/AGENTS.md",
+				["CodexStatusRpc: status, listAccounts, switchAccount", "/codex-switch"],
 			],
 			[
 				"lib/tools/AGENTS.md",

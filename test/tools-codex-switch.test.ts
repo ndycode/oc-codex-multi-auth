@@ -13,7 +13,9 @@ vi.mock("../lib/accounts.js", () => ({ AccountManager: { loadFromDisk: mocks.rel
 describe("Codex account switch transaction", () => {
 	let pool: AccountStorageV3;
 	let ctx: ToolContext;
+	const retire = vi.fn();
 	const signal = new AbortController().signal;
+	const refreshed = { getCurrentAccount: () => ({ index: 1 }) };
 
 	beforeEach(() => {
 		vi.resetAllMocks();
@@ -28,13 +30,18 @@ describe("Codex account switch transaction", () => {
 		ctx = {
 			formatCommandAccountLabel: () => "Fixture",
 			resolveMaskEmail: () => true,
-			cachedAccountManagerRef: { current: {} },
+			cachedAccountManagerRef: { current: { disposeShutdownHandler: retire } },
 			accountManagerPromiseRef: { current: null },
 		} as unknown as ToolContext;
 	});
 
 	it("persists the current and per-family selection and refreshes the serving cache", async () => {
-		const refreshed = {};
+		// A queued save gets the lease as soon as the switch releases it.
+		mocks.transaction.mockImplementationOnce(async (apply) => {
+			const outcome = await apply(pool, mocks.persist);
+			if (retire.mock.calls.length === 0) pool.activeIndex = 0;
+			return outcome;
+		});
 		mocks.reload.mockResolvedValueOnce(refreshed);
 		const fingerprint = createUsageAccountFingerprint(pool.accounts[1]!);
 		await expect(createCodexAccountSwitcher(ctx)(2, { fingerprint, signal })).resolves.toMatchObject({ kind: "ok" });
@@ -43,7 +50,47 @@ describe("Codex account switch transaction", () => {
 			activeIndexByFamily: Object.fromEntries(MODEL_FAMILIES.map((family) => [family, 1])),
 		}));
 		expect(mocks.clear).toHaveBeenCalledOnce();
+		expect(retire).toHaveBeenCalledOnce();
+		expect(pool.activeIndex).toBe(1);
 		expect(ctx.cachedAccountManagerRef.current).toBe(refreshed);
+		await expect(ctx.accountManagerPromiseRef.current).resolves.toBe(refreshed);
+	});
+
+	it("waits for an uncached bootstrap before persisting and replaces both references", async () => {
+		const bootstrap = Promise.withResolvers<NonNullable<ToolContext["cachedAccountManagerRef"]["current"]>>();
+		const previous = ctx.cachedAccountManagerRef.current!;
+		ctx.cachedAccountManagerRef.current = null;
+		ctx.accountManagerPromiseRef.current = bootstrap.promise;
+		void bootstrap.promise.then((manager) => { ctx.cachedAccountManagerRef.current = manager; });
+		mocks.reload.mockImplementationOnce(async () => {
+			expect(pool.activeIndex).toBe(1);
+			return refreshed;
+		});
+		const switched = createCodexAccountSwitcher(ctx)(2, { signal });
+		expect(mocks.transaction).not.toHaveBeenCalled();
+		bootstrap.resolve(previous);
+		await expect(switched).resolves.toMatchObject({ kind: "ok" });
+		expect(retire).toHaveBeenCalledOnce();
+		expect(ctx.cachedAccountManagerRef.current).toBe(refreshed);
+		await expect(ctx.accountManagerPromiseRef.current).resolves.toBe(refreshed);
+	});
+
+	it("loads the selected account even with a cold cache and no pending bootstrap", async () => {
+		ctx.cachedAccountManagerRef.current = null;
+		mocks.reload.mockResolvedValueOnce(refreshed);
+		await expect(createCodexAccountSwitcher(ctx)(2, { signal })).resolves.toMatchObject({ kind: "ok" });
+		expect(ctx.cachedAccountManagerRef.current).toBe(refreshed);
+		await expect(ctx.accountManagerPromiseRef.current).resolves.toBe(refreshed);
+	});
+
+	it("leaves the committed selection intact and allows another load after a stale readback", async () => {
+		const dispose = vi.fn();
+		mocks.reload.mockResolvedValueOnce({ getCurrentAccount: () => ({ index: 0 }), disposeShutdownHandler: dispose });
+		await expect(createCodexAccountSwitcher(ctx)(2, { signal })).rejects.toThrow("could not be confirmed");
+		expect(pool.activeIndex).toBe(1);
+		expect(dispose).toHaveBeenCalledOnce();
+		expect(ctx.cachedAccountManagerRef.current).toBeNull();
+		expect(ctx.accountManagerPromiseRef.current).toBeNull();
 	});
 
 	it("does not write a different or disabled account after the picker opens", async () => {
