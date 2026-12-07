@@ -49,7 +49,7 @@ vi.mock("../lib/auth/auth.js", async (importOriginal) => {
 });
 
 import { AccountPersistence } from "../lib/accounts/persistence.js";
-import { AccountState } from "../lib/accounts/state.js";
+import { AccountState, AUTH_FAILURE_DISABLE_NOTE_MARKER } from "../lib/accounts/state.js";
 import * as authModule from "../lib/auth/auth.js";
 import { shouldRefreshProactively } from "../lib/proactive-refresh.js";
 import { RefreshQueue } from "../lib/refresh-queue.js";
@@ -162,7 +162,7 @@ describe("AccountPersistence account membership", () => {
 		const persistence = new AccountPersistence(state);
 		const account = state.accounts[0]!;
 		account.enabled = false;
-		persistence.markAccountDisabled(account);
+		persistence.markAccountDisabled(account, AUTH_FAILURE_DISABLE_NOTE_MARKER);
 		diskStateRef.current = {
 			version: 3,
 			accounts: [makeStoredAccount()],
@@ -188,7 +188,7 @@ describe("AccountPersistence account membership", () => {
 		const persistence = new AccountPersistence(state);
 		const account = state.accounts[0]!;
 		account.enabled = false;
-		persistence.markAccountDisabled(account);
+		persistence.markAccountDisabled(account, AUTH_FAILURE_DISABLE_NOTE_MARKER);
 		// Another session re-logged in after this manager decided to disable:
 		// the disk record carries a rotated token and enabled: true.
 		diskStateRef.current = {
@@ -214,7 +214,7 @@ describe("AccountPersistence account membership", () => {
 		const persistence = new AccountPersistence(state);
 		const account = state.accounts[0]!;
 		account.enabled = false;
-		persistence.markAccountDisabled(account);
+		persistence.markAccountDisabled(account, AUTH_FAILURE_DISABLE_NOTE_MARKER);
 		diskStateRef.current = {
 			version: 3,
 			accounts: [makeStoredAccount({ enabled: true })],

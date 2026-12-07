@@ -21,17 +21,26 @@ import type { ToolContext } from "./index.js";
 type SwitchOutcome =
 	| { kind: "invalid"; accountCount: number }
 	| { kind: "disabled" | "changed" }
-	| { kind: "save-failed" | "ok"; label: string };
+	| { kind: "save-failed"; label: string }
+	| { kind: "ok"; label: string; retiredManager: AccountManager | null };
 
-export function createCodexAccountSwitcher(ctx: ToolContext) {
-	return async (index: number, selection?: { fingerprint?: string; signal: AbortSignal }) => {
+export function createAccountManagerUpdateQueue() {
+	let pending: Promise<void> = Promise.resolve();
+	return <T>(update: () => Promise<T>): Promise<T> => {
+		const result = pending.then(update);
+		pending = result.then(() => undefined, () => undefined);
+		return result;
+	};
+}
+
+export function createCodexAccountSwitcher(ctx: ToolContext, enqueue = createAccountManagerUpdateQueue()) {
+	return (index: number, selection?: { fingerprint?: string; signal: AbortSignal }) => enqueue(async () => {
 		// An in-flight bootstrap can finish with the old selection (and may
 		// itself write repairs). Let it settle before taking the storage lease.
 		selection?.signal.throwIfAborted();
 		if (!ctx.cachedAccountManagerRef.current) {
 			await ctx.accountManagerPromiseRef.current?.catch(() => undefined);
 		}
-		let retiredManager: AccountManager | null = null;
 		const outcome = await withAccountStorageTransaction<SwitchOutcome>(async (current, persist) => {
 			selection?.signal.throwIfAborted();
 			const targetIndex = index - 1;
@@ -42,6 +51,8 @@ export function createCodexAccountSwitcher(ctx: ToolContext) {
 			if (selection?.fingerprint !== undefined && selection.fingerprint !== createUsageAccountFingerprint(account)) {
 				return { kind: "changed" };
 			}
+			const incumbent = ctx.cachedAccountManagerRef.current;
+			const acknowledgeDisables = incumbent?.stagePendingDisables(current.accounts);
 			if (selection && account.enabled === false) return { kind: "disabled" };
 
 			account.lastUsed = Date.now();
@@ -56,6 +67,7 @@ export function createCodexAccountSwitcher(ctx: ToolContext) {
 			});
 			try {
 				await persist(current);
+				acknowledgeDisables?.();
 			} catch (error) {
 				rethrowIfRetryable(error);
 				logWarn("Failed to save account switch", { error: String(error) });
@@ -63,12 +75,13 @@ export function createCodexAccountSwitcher(ctx: ToolContext) {
 			}
 			// Still under the storage lease: retire the old manager before a
 			// queued save can write its selection over the committed switch.
-			// Retirement preserves pending rate-limit and cooldown evidence.
-			retiredManager = ctx.cachedAccountManagerRef.current;
+			// Retired saves keep safety evidence without restoring the old selection.
+			const retiredManager = ctx.cachedAccountManagerRef.current;
 			retiredManager?.disposeShutdownHandler();
-			return { kind: "ok", label };
+			return { kind: "ok", label, retiredManager };
 		});
 		if (outcome.kind !== "ok") return outcome;
+		const { retiredManager } = outcome;
 
 		try {
 			await clearTuiQuotaSnapshot();
@@ -77,11 +90,25 @@ export function createCodexAccountSwitcher(ctx: ToolContext) {
 		}
 		const previousLoad = ctx.accountManagerPromiseRef.current;
 		let reloadedManager: AccountManager;
+		let selectedDisabled = false;
 		try {
+			// Flush after releasing the lease but before taking the snapshot
+			// the new manager will serve. Pre-existing disables were committed
+			// with the selection, so a transient flush failure cannot lose them.
+			try {
+				await retiredManager?.flushPendingSave();
+			} catch {
+				retiredManager?.saveToDiskDebounced();
+				logWarn("Deferred the retired account manager's save after a switch");
+			}
 			reloadedManager = await AccountManager.loadFromDisk();
-			if (selection && reloadedManager.getCurrentAccount()?.index !== index - 1) {
-				reloadedManager.disposeShutdownHandler();
-				throw new Error("The selection was saved, but the active account could not be confirmed.");
+			if (selection) {
+				const active = reloadedManager.getCurrentAccount();
+				if (active?.index !== index - 1) {
+					reloadedManager.disposeShutdownHandler();
+					throw new Error("The selection was saved, but the active account could not be confirmed.");
+				}
+				selectedDisabled = active.enabled === false;
 			}
 		} catch (error) {
 			// The disk switch is durable. Let the next request retry loading
@@ -96,12 +123,11 @@ export function createCodexAccountSwitcher(ctx: ToolContext) {
 		if (outgoing !== retiredManager) outgoing?.disposeShutdownHandler();
 		ctx.cachedAccountManagerRef.current = reloadedManager;
 		ctx.accountManagerPromiseRef.current = Promise.resolve(reloadedManager);
-		return outcome;
-	};
+		return selectedDisabled ? { kind: "disabled" as const } : { kind: "ok" as const, label: outcome.label };
+	});
 }
 
-export function createCodexSwitchTool(ctx: ToolContext): ToolDefinition {
-	const switchAccount = createCodexAccountSwitcher(ctx);
+export function createCodexSwitchTool(ctx: ToolContext, switchAccount: ReturnType<typeof createCodexAccountSwitcher>): ToolDefinition {
 	const {
 		resolveUiRuntime,
 		promptAccountIndexSelection,

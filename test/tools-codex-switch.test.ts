@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createUsageAccountFingerprint } from "../lib/codex-usage.js";
 import { MODEL_FAMILIES } from "../lib/prompts/codex.js";
-import { createCodexAccountSwitcher } from "../lib/tools/codex-switch.js";
+import { createCodexAccountSwitcher, createCodexSwitchTool } from "../lib/tools/codex-switch.js";
 import type { ToolContext } from "../lib/tools/index.js";
 import type { AccountStorageV3 } from "../lib/storage/migrations.js";
 
-const mocks = vi.hoisted(() => ({ transaction: vi.fn(), persist: vi.fn(), clear: vi.fn(), reload: vi.fn() }));
-vi.mock("../lib/storage.js", () => ({ withAccountStorageTransaction: mocks.transaction }));
+const mocks = vi.hoisted(() => ({ load: vi.fn(), transaction: vi.fn(), persist: vi.fn(), clear: vi.fn(), reload: vi.fn() }));
+vi.mock("../lib/storage.js", () => ({ loadAccounts: mocks.load, withAccountStorageTransaction: mocks.transaction }));
 vi.mock("../lib/tui-quota-cache.js", () => ({ clearTuiQuotaSnapshot: mocks.clear }));
 vi.mock("../lib/accounts.js", () => ({ AccountManager: { loadFromDisk: mocks.reload } }));
 
@@ -26,13 +26,44 @@ describe("Codex account switch transaction", () => {
 				{ refreshToken: "FAKE_SECOND", addedAt: 2, lastUsed: 0 },
 			],
 		};
+		mocks.load.mockImplementation(async () => pool);
 		mocks.transaction.mockImplementation(async (apply) => apply(pool, mocks.persist));
 		ctx = {
+			resolveUiRuntime: () => ({ v2Enabled: false }),
 			formatCommandAccountLabel: () => "Fixture",
 			resolveMaskEmail: () => true,
-			cachedAccountManagerRef: { current: { disposeShutdownHandler: retire } },
+			cachedAccountManagerRef: { current: { disposeShutdownHandler: retire, flushPendingSave: async () => {}, stagePendingDisables: () => () => {} } },
 			accountManagerPromiseRef: { current: null },
 		} as unknown as ToolContext;
+	});
+
+	it("queues a tool switch behind an RPC switch whose reload is still pending", async () => {
+		const reloadStarted = Promise.withResolvers<void>();
+		const firstReload = Promise.withResolvers<unknown>();
+		const firstManager = {
+			...refreshed, disposeShutdownHandler: vi.fn(), flushPendingSave: async () => {}, stagePendingDisables: () => () => {},
+		};
+		const secondManager = { getCurrentAccount: () => ({ index: 0 }) };
+		mocks.reload.mockImplementationOnce(() => {
+			reloadStarted.resolve();
+			return firstReload.promise;
+		}).mockResolvedValueOnce(secondManager);
+		const switchAccount = createCodexAccountSwitcher(ctx);
+		const tool = createCodexSwitchTool(ctx, switchAccount);
+		const first = switchAccount(2, { signal });
+		await reloadStarted.promise;
+		const second = tool.execute({ index: 1 }, {} as Parameters<typeof tool.execute>[1]);
+		await Promise.resolve();
+		expect(mocks.transaction).toHaveBeenCalledOnce();
+		expect(pool.activeIndex).toBe(1);
+		firstReload.resolve(firstManager);
+		await expect(first).resolves.toMatchObject({ kind: "ok" });
+		await expect(second).resolves.toBe("Switched to account: Fixture");
+		expect(mocks.transaction).toHaveBeenCalledTimes(2);
+		expect(pool.activeIndex).toBe(0);
+		expect(firstManager.disposeShutdownHandler).toHaveBeenCalledOnce();
+		expect(ctx.cachedAccountManagerRef.current).toBe(secondManager);
+		await expect(ctx.accountManagerPromiseRef.current).resolves.toBe(secondManager);
 	});
 
 	it("persists the current and per-family selection and refreshes the serving cache", async () => {
@@ -67,6 +98,7 @@ describe("Codex account switch transaction", () => {
 			return refreshed;
 		});
 		const switched = createCodexAccountSwitcher(ctx)(2, { signal });
+		await Promise.resolve();
 		expect(mocks.transaction).not.toHaveBeenCalled();
 		bootstrap.resolve(previous);
 		await expect(switched).resolves.toMatchObject({ kind: "ok" });

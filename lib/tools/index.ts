@@ -36,7 +36,7 @@ import { createCodexHelpTool } from "./codex-help.js";
 import { createCodexNextTool } from "./codex-next.js";
 import { createCodexSetupTool } from "./codex-setup.js";
 import { createCodexListTool } from "./codex-list.js";
-import { createCodexSwitchTool } from "./codex-switch.js";
+import { createCodexAccountSwitcher, createCodexSwitchTool } from "./codex-switch.js";
 import { createCodexWarmTool } from "./codex-warm.js";
 import { createCodexStatusTool } from "./codex-status.js";
 import { createCodexLimitsTool } from "./codex-limits.js";
@@ -238,10 +238,10 @@ export interface ToolContext {
  */
 export type CodexToolRegistry = Record<string, ToolDefinition>;
 
-export function createToolRegistry(ctx: ToolContext): CodexToolRegistry {
+export function createToolRegistry(ctx: ToolContext, switchAccount = createCodexAccountSwitcher(ctx)): CodexToolRegistry {
 	return {
 		"codex-list": createCodexListTool(ctx),
-		"codex-switch": createCodexSwitchTool(ctx),
+		"codex-switch": createCodexSwitchTool(ctx, switchAccount),
 		"codex-warm": createCodexWarmTool(ctx),
 		"codex-status": createCodexStatusTool(ctx),
 		"codex-limits": createCodexLimitsTool(ctx),

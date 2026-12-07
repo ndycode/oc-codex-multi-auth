@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createOpencodeClient } from "@opencode-ai/sdk";
 import type { ToolContext } from "../lib/tools/index.js";
+import type { createCodexAccountSwitcher } from "../lib/tools/codex-switch.js";
 
 const captured = vi.hoisted((): {
 	context?: ToolContext;
+	switchAccount?: ReturnType<typeof createCodexAccountSwitcher>;
 	listener?: () => void;
 	onWatch?: () => void;
 	onQuotaProbe?: () => Promise<void>;
@@ -30,7 +32,11 @@ vi.mock("node:fs/promises", async (original) => {
 	};
 });
 vi.mock("../lib/tools/index.js", () => ({
-	createToolRegistry: (context: ToolContext) => { captured.context = context; return {}; },
+	createToolRegistry: (context: ToolContext, switchAccount: ReturnType<typeof createCodexAccountSwitcher>) => {
+		captured.context = context;
+		captured.switchAccount = switchAccount;
+		return {};
+	},
 }));
 vi.mock("../lib/quota-notifications.js", () => ({
 	createQuotaMonitor: () => ({
@@ -53,7 +59,7 @@ vi.mock("../lib/storage.js", async (original) => ({
 import { OpenAIOAuthPlugin } from "../index.js";
 import { AccountManager } from "../lib/accounts.js";
 import * as logger from "../lib/logger.js";
-import { saveAccounts, setStoragePathDirect } from "../lib/storage.js";
+import { saveAccounts, setStoragePathDirect, withAccountStorageTransaction } from "../lib/storage.js";
 import { unwatchFile, watchFile } from "node:fs";
 
 describe("accounts live reload", () => {
@@ -96,6 +102,7 @@ describe("accounts live reload", () => {
 		// instead of the bounded-by-default production behavior.
 		vi.stubEnv("CODEX_RETRY_ALL_UNBOUNDED", "1");
 		directory = await fs.mkdtemp(join(tmpdir(), "accounts-live-reload-"));
+		vi.stubEnv("OPENCODE_STATE_DIR", directory);
 		path = join(directory, "accounts.json");
 		setStoragePathDirect(path);
 		await fs.writeFile(path, JSON.stringify(storage(true)));
@@ -111,6 +118,38 @@ describe("accounts live reload", () => {
 		if (!loader) throw new Error("Missing auth loader");
 		const sdk = await Reflect.apply(loader, undefined, [async () => ({ type: "api", key: "test" }), {}]);
 		request = sdk.fetch;
+	});
+	it("waits for the refresh tool's cache reload before starting a switch", async () => {
+		const pool = storage(true);
+		pool.accounts.push({ ...pool.accounts[0]!, accountId: "FAKE_SECOND", refreshToken: "FAKE_SECOND_REFRESH" });
+		await saveAccounts(pool);
+		const paused = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const load = AccountManager.loadFromDisk;
+		vi.spyOn(AccountManager, "loadFromDisk").mockImplementationOnce(async () => {
+			const old = await load();
+			paused.resolve();
+			await resume.promise;
+			return old;
+		});
+		const reload = captured.context!.reloadCachedAccountManager();
+		await paused.promise;
+		const switched = captured.switchAccount!(2, { signal: new AbortController().signal });
+		try {
+			// Let an unqueued switch reach the storage mutex, then take a
+			// read lease behind any transactions that have already started.
+			await Promise.resolve();
+			const active = await withAccountStorageTransaction(async (current) => current?.activeIndex);
+			expect(active).toBe(0);
+		} finally {
+			resume.resolve();
+		}
+		await reload;
+		await expect(switched).resolves.toMatchObject({ kind: "ok" });
+		const manager = captured.context!.cachedAccountManagerRef.current;
+		expect(manager?.getCurrentAccount()?.index).toBe(1);
+		await expect(captured.context!.accountManagerPromiseRef.current).resolves.toBe(manager);
+		expect(JSON.parse(await fs.readFile(path, "utf8")).activeIndex).toBe(1);
 	});
 	afterEach(async () => {
 		await plugin?.event?.({ event: { type: "server.instance.disposed", properties: { directory } } });

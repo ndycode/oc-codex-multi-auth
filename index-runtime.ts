@@ -279,7 +279,7 @@ import {
 	createToolRegistry,
 	type ToolContext,
 } from "./lib/tools/index.js";
-import { createCodexAccountSwitcher } from "./lib/tools/codex-switch.js";
+import { createAccountManagerUpdateQueue, createCodexAccountSwitcher } from "./lib/tools/codex-switch.js";
 import {
 	createUsageAccountFingerprint,
 	createUsageAccountKey,
@@ -1994,7 +1994,8 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 			emptyReloadRetryTimer.unref();
 		};
 
-		const reloadCachedAccountManager = async (): Promise<void> => {
+		const enqueueAccountManagerUpdate = createAccountManagerUpdateQueue();
+		const reloadCachedAccountManager = (): Promise<void> => enqueueAccountManagerUpdate(async () => {
 			if (!cachedAccountManager) return;
 			const previous = cachedAccountManager;
 			// Flush the outgoing manager's pending debounced save BEFORE reading
@@ -2032,7 +2033,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 					`Failed to reload account manager: ${error instanceof Error ? error.message : String(error)}`,
 				);
 			}
-		};
+		});
 
 		/**
 		 * Refills the cache after the fetch path refused an empty reload.
@@ -2146,7 +2147,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 				return;
 			}
 		};
-		const reloadForExternalAccountsChange = async (path: string, generation: number, attempt = 0, retired?: AccountManager): Promise<void> => {
+		const reloadForExternalAccountsChange = (path: string, generation: number, attempt = 0, retired?: AccountManager): Promise<void> => enqueueAccountManagerUpdate(async () => {
 			const observed = await readAccountsFileState(path);
 			if (generation !== accountsWatchGeneration || !observed || path !== getStoragePath()) return;
 			const digest = observed.digest;
@@ -2214,7 +2215,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 				return;
 			}
 			logDebug("Reloaded cached account manager after external accounts file change");
-		};
+		});
 		const onAccountsFileChanged = async (): Promise<void> => {
 			if (accountsWatcherDisposed) return;
 			if (watchedAccountsPath !== getStoragePath()) {
@@ -2474,6 +2475,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 			onResetRedeemed: () => rotationMonitor.refresh(),
 			upsertFlaggedAccountRecord,
 		};
+		const switchAccount = createCodexAccountSwitcher(ctx, enqueueAccountManagerUpdate);
 
 	const startupPluginConfig = loadPluginConfig();
 	const startupPerProjectAccounts = getPerProjectAccounts(startupPluginConfig);
@@ -6205,8 +6207,8 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 					},
 				],
                 },
-                tool: createToolRegistry(ctx),
-		switchAccount: createCodexAccountSwitcher(ctx),
+                tool: createToolRegistry(ctx, switchAccount),
+		switchAccount,
 	};
 };
 

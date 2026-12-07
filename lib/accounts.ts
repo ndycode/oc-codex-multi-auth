@@ -429,6 +429,10 @@ export class AccountManager {
 		await this.persistence.flushPendingSave();
 	}
 
+	stagePendingDisables(accounts: readonly AccountStorageV3["accounts"][number][]): () => void {
+		return this.persistence.stagePendingDisables(accounts);
+	}
+
 	disposeShutdownHandler(externalReload = false, clearedSnapshots?: Readonly<AccountStorageV3["accounts"]>): void {
 		this.persistence.disposeShutdownHandler(externalReload, clearedSnapshots);
 	}
