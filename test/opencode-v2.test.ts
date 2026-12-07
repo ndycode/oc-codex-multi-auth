@@ -5,10 +5,11 @@ import { createOpenAI } from "@ai-sdk/openai";
 import type { AISDKHooks } from "@opencode/plugin/promise/aisdk";
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/promise/integration";
 import type { Info as ToolInfo } from "@opencode/plugin/promise/tool";
+import { CodexStatusRpc } from "../lib/opencode-v2-rpc.js";
 
 const mocks = vi.hoisted(() => ({
 	runtime: vi.fn(), loadAccounts: vi.fn(), refresh: vi.fn(), openBrowser: vi.fn(), interactive: vi.fn(),
-	logWarn: vi.fn(),
+	logWarn: vi.fn(), switchAccount: vi.fn(), listAccounts: vi.fn(),
 }));
 vi.mock("@ai-sdk/openai", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@ai-sdk/openai")>();
@@ -17,7 +18,7 @@ vi.mock("@ai-sdk/openai", async (importOriginal) => {
 vi.mock("../lib/auth/browser.js", () => ({ openBrowserUrl: mocks.openBrowser }));
 vi.mock("../lib/storage.js", () => ({ loadAccounts: mocks.loadAccounts }));
 vi.mock("../lib/storage/coordinated-refresh.js", () => ({ coordinatePersistedRefresh: mocks.refresh }));
-vi.mock("../lib/opencode-v2-status.js", () => ({ readV2Status: vi.fn() }));
+vi.mock("../lib/opencode-v2-status.js", () => ({ readV2Status: vi.fn(), readV2SwitchAccounts: mocks.listAccounts }));
 vi.mock("../lib/logger.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../lib/logger.js")>()),
 	logWarn: mocks.logWarn,
@@ -48,7 +49,7 @@ function host() {
 	const context = {
 		app: { version: "2.0.16" },
 		location: { directory: "/tmp/opencode/v2-test", project: { directory: "/tmp/opencode/v2-test" } },
-		rpc: { register: vi.fn(async () => registered()) },
+		rpc: { register: vi.fn<Plugin.Context["rpc"]["register"]>(async () => registered()) },
 		integration: {
 			connection: { active: vi.fn(), resolve: vi.fn() },
 			transform: async (callback: (input: unknown) => void) => {
@@ -67,7 +68,7 @@ function host() {
 		tool: { transform: async (callback: (input: unknown) => void) => { callback({ add: (value: ToolInfo) => tools.push(value) }); return registered(); } },
 		event: { subscribe: vi.fn(async function* () { /* empty public event stream */ }) },
 	};
-	return { context: context as unknown as Plugin.Context, methods, tools, hooks, model, provider, registrations };
+	return { context: context as unknown as Plugin.Context, registerRpc: context.rpc.register, methods, tools, hooks, model, provider, registrations };
 }
 
 describe("V2 compatibility adapter", () => {
@@ -82,7 +83,7 @@ describe("V2 compatibility adapter", () => {
 		vi.clearAllMocks();
 		mocks.loadAccounts.mockResolvedValue({ activeIndex: 0, accounts: [{ refreshToken: "test-refresh", accessToken: "test-access", expiresAt: 123 }] });
 		callback.mockResolvedValue({ type: "success", access: "new-access", refresh: "new-refresh", expires: 456 });
-		mocks.runtime.mockResolvedValue({ event, auth: { loader, methods: [
+		mocks.runtime.mockResolvedValue({ event, switchAccount: mocks.switchAccount, auth: { loader, methods: [
 			{ type: "oauth", label: "Interactive setup", authorize: mocks.interactive },
 			{ type: "oauth", label: "Codex OAuth (Open URL Manually)", authorize: async () => ({ url: "https://example.com", instructions: "Sign in", method: "auto", callback }) },
 			{ type: "oauth", label: "Manual", authorize: async () => ({ url: "https://example.com", instructions: "Paste code", method: "code", callback }) },
@@ -107,6 +108,27 @@ describe("V2 compatibility adapter", () => {
 		const broken = { ...second.context, tool: undefined } as unknown as Plugin.Context;
 		await expect(setupV2(broken, mocks.runtime)).rejects.toThrow();
 		expect(mocks.logWarn).toHaveBeenCalledTimes(1);
+	});
+
+	it("dispatches picker reads and switches through the location's runtime", async () => {
+		const h = host();
+		const list = [{ index: 1, label: "Fixture", enabled: true, active: true, fingerprint: "0123456789abcdef" }];
+		mocks.listAccounts.mockResolvedValueOnce(list);
+		mocks.switchAccount.mockResolvedValueOnce({ kind: "ok", label: "Internal label" });
+		const cleanup = await setupV2(h.context, mocks.runtime);
+		try {
+			expect(mocks.runtime).toHaveBeenCalledWith({ directory: h.context.location.directory });
+			const [definition, handlers] = h.registerRpc.mock.calls[0]!;
+			expect(definition).toBe(CodexStatusRpc);
+			const signal = new AbortController().signal;
+			const rpcContext = { signal, error: vi.fn() };
+			await expect(handlers.listAccounts?.({}, rpcContext)).resolves.toEqual(list);
+			const input = { index: 1, fingerprint: "0123456789abcdef" };
+			await expect(handlers.switchAccount?.(input, rpcContext)).resolves.toEqual({ kind: "ok" });
+			expect(mocks.switchAccount).toHaveBeenCalledWith(1, { fingerprint: input.fingerprint, signal });
+		} finally {
+			await cleanup();
+		}
 	});
 
 	it("names the SDK members the adapter expects but the host lacks", () => {

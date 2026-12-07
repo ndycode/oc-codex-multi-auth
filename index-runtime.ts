@@ -279,6 +279,7 @@ import {
 	createToolRegistry,
 	type ToolContext,
 } from "./lib/tools/index.js";
+import { createCodexAccountSwitcher } from "./lib/tools/codex-switch.js";
 import {
 	createUsageAccountFingerprint,
 	createUsageAccountKey,
@@ -508,6 +509,7 @@ const REQUEST_LOG_HINT = `Request logs live in ${LOG_DIR} (enable with ENABLE_PL
  * that cannot wait for the `server.instance.disposed` event.
  */
 type PluginRuntimeHooks = Hooks & {
+	switchAccount: ReturnType<typeof createCodexAccountSwitcher>;
 	/**
 	 * Dispose this runtime: stops the quota monitor and the accounts-file
 	 * watcher, then flushes and retires the cached account manager.
@@ -6204,6 +6206,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 				],
                 },
                 tool: createToolRegistry(ctx),
+		switchAccount: createCodexAccountSwitcher(ctx),
 	};
 };
 

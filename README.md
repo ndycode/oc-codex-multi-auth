@@ -89,6 +89,8 @@ opencode auth login   # OpenAI -> Codex OAuth (Add account — ChatGPT Plus/Pro)
 
 `--v2` writes only a `plugins` entry and no model catalog. It refuses to run when `opencode.jsonc` exists or when `opencode.json` still has V1 `plugin` registrations. If `opencode.jsonc` exists, edit its `plugins` list manually instead of rerunning. Otherwise move/remove the V1 registrations yourself, then rerun the installer. In V2, tool names normalize to `codex_list`, `codex_switch`, and so on; `/codex-accounts` and the **Codex accounts** palette command list the pool, and **Codex quota details** shows quota. See [Troubleshooting](docs/troubleshooting.md) for V2-specific issues.
 
+Use `/codex-switch` or **Switch Codex account** in the V2 TUI to open the account picker. To select directly, use `/codex-switch 2` with the 1-based number shown by `/codex-accounts`. Both run without a model call. The selection applies to the plugin's account pool; it does not pin a session or override rotation and model-pool rules.
+
 ### Subscription image generation
 
 On OpenCode 2.2.7+ hosts with the native `@opencode/ai/providers/openai/images` driver,

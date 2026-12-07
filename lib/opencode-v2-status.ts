@@ -8,6 +8,7 @@ import { getCurrentProjectRoot } from "./storage/state.js";
 import { createUsageAccountFingerprint } from "./codex-usage.js";
 import { resolveDisplayEmail } from "./account-display.js";
 import { displayWidth, sanitizeDisplayText } from "./ui/display-text.js";
+import type { AccountMetadataV3 } from "./storage/migrations.js";
 
 /** Same cadence as the V1 prompt status poll. */
 const OVERVIEW_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
@@ -39,6 +40,26 @@ async function loadPoolOverview(cachePath: string): Promise<PoolOverview> {
 	lastOverviewAttempt.set(cachePath, entry);
 	entry.snapshot = await fetchTuiQuotaOverview({ cachePath, now });
 	return entry.snapshot;
+}
+
+function accountRow(account: AccountMetadataV3, index: number, activeIndex: number | undefined, maskEmail: boolean) {
+	return {
+		index: index + 1,
+		label: sanitizeDisplayText(account.accountLabel) ??
+			sanitizeDisplayText(resolveDisplayEmail(account.email, maskEmail)) ?? `Account ${index + 1}`,
+		active: index === activeIndex,
+		enabled: account.enabled !== false,
+	};
+}
+
+/** The picker needs saved selection and display labels, not a quota poll. */
+export async function readV2SwitchAccounts() {
+	const pool = await loadAccounts();
+	const maskEmail = getCodexTuiMaskEmail(loadPluginConfig());
+	return (pool?.accounts ?? []).map((account, index) => ({
+		...accountRow(account, index, pool?.activeIndex, maskEmail),
+		fingerprint: createUsageAccountFingerprint(account),
+	}));
 }
 
 /** Format on the server so remote TUIs never need access to credentials. */
@@ -101,15 +122,9 @@ export async function readV2Status({ width }: { width: number }) {
 		text,
 		glyphMode,
 		accountStorage: getCurrentProjectRoot() ? "project" as const : "global" as const,
-		accounts: (pool?.accounts ?? []).map((account, index) => ({
-			index: index + 1,
-			label:
-				sanitizeDisplayText(account.accountLabel) ??
-				sanitizeDisplayText(resolveDisplayEmail(account.email, maskEmail)) ??
-				`Account ${index + 1}`,
-			active: index === (servingIndex !== undefined && servingIndex >= 0 ? servingIndex : pool?.activeIndex),
-			enabled: account.enabled !== false,
-		})),
+		accounts: (pool?.accounts ?? []).map((account, index) => accountRow(
+			account, index, servingIndex !== undefined && servingIndex >= 0 ? servingIndex : pool?.activeIndex, maskEmail,
+		)),
 		details: formatQuotaDetailsText(quota, Date.now(), { quotaDisplay, maskEmail: getCodexTuiMaskEmailInQuotaDetails(config) }),
 		showFor: status.showFor,
 	};

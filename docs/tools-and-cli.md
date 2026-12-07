@@ -84,6 +84,10 @@ codex-keychain command="status"
 
 ### Account numbering
 
+In the OpenCode V2 TUI, `/codex-switch` opens a picker and `/codex-switch 2`
+selects an account by number. Both work without a model call. These are TUI
+commands; `codex-switch index=2` is the in-session tool form.
+
 Two conventions coexist, and they are different on purpose:
 
 - **Inputs are 1-based.** `index`, `account`, and `accounts[]` arguments and

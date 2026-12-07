@@ -7,6 +7,7 @@ import { tool, type ToolDefinition } from "@opencode-ai/plugin/tool";
 import { loadAccounts, withAccountStorageTransaction } from "../storage.js";
 import { AccountManager } from "../accounts.js";
 import { logWarn } from "../logger.js";
+import { createUsageAccountFingerprint } from "../codex-usage.js";
 import { MODEL_FAMILIES } from "../prompts/codex.js";
 import { clearTuiQuotaSnapshot } from "../tui-quota-cache.js";
 import {
@@ -17,16 +18,67 @@ import {
 import { rethrowIfRetryable, withToolErrorEnvelope } from "./output.js";
 import type { ToolContext } from "./index.js";
 
+type SwitchOutcome =
+	| { kind: "invalid"; accountCount: number }
+	| { kind: "disabled" | "changed" }
+	| { kind: "save-failed" | "ok"; label: string };
+
+export function createCodexAccountSwitcher(ctx: ToolContext) {
+	return async (index: number, selection?: { fingerprint?: string; signal: AbortSignal }) => {
+		const outcome = await withAccountStorageTransaction<SwitchOutcome>(async (current, persist) => {
+			selection?.signal.throwIfAborted();
+			const targetIndex = index - 1;
+			const account = current?.accounts[targetIndex];
+			if (!current || !Number.isSafeInteger(targetIndex) || !account) {
+				return { kind: "invalid", accountCount: current?.accounts.length ?? 0 };
+			}
+			if (selection?.fingerprint !== undefined && selection.fingerprint !== createUsageAccountFingerprint(account)) {
+				return { kind: "changed" };
+			}
+			if (selection && account.enabled === false) return { kind: "disabled" };
+
+			account.lastUsed = Date.now();
+			account.lastSwitchReason = "rotation";
+			current.activeIndex = targetIndex;
+			current.activeIndexByFamily ??= {};
+			for (const family of MODEL_FAMILIES) current.activeIndexByFamily[family] = targetIndex;
+
+			const label = ctx.formatCommandAccountLabel(account, targetIndex, {
+				maskEmail: ctx.resolveMaskEmail(),
+				peerAccounts: current.accounts,
+			});
+			try {
+				await persist(current);
+			} catch (error) {
+				rethrowIfRetryable(error);
+				logWarn("Failed to save account switch", { error: String(error) });
+				return { kind: "save-failed", label };
+			}
+			return { kind: "ok", label };
+		});
+		if (outcome.kind !== "ok") return outcome;
+
+		try {
+			await clearTuiQuotaSnapshot();
+		} catch (error) {
+			logWarn("Failed to clear TUI quota cache after account switch", { error: String(error) });
+		}
+		if (ctx.cachedAccountManagerRef.current) {
+			const reloadedManager = await AccountManager.loadFromDisk();
+			ctx.cachedAccountManagerRef.current = reloadedManager;
+			ctx.accountManagerPromiseRef.current = Promise.resolve(reloadedManager);
+		}
+		return outcome;
+	};
+}
+
 export function createCodexSwitchTool(ctx: ToolContext): ToolDefinition {
+	const switchAccount = createCodexAccountSwitcher(ctx);
 	const {
 		resolveUiRuntime,
 		promptAccountIndexSelection,
 		supportsInteractiveMenus,
-		formatCommandAccountLabel,
-		resolveMaskEmail,
 		getStatusMarker,
-		cachedAccountManagerRef,
-		accountManagerPromiseRef,
 	} = ctx;
 	const definition = tool({
 		description:
@@ -41,7 +93,6 @@ export function createCodexSwitchTool(ctx: ToolContext): ToolDefinition {
 		},
 		async execute({ index }: { index?: number } = {}) {
 			const ui = resolveUiRuntime();
-			const maskEmail = resolveMaskEmail();
 			// This read is only used to render the "no accounts" / interactive
 			// picker UX. It is intentionally NOT the snapshot that gets mutated
 			// and saved below -- the mutate+save happens inside
@@ -97,56 +148,7 @@ export function createCodexSwitchTool(ctx: ToolContext): ToolDefinition {
 				resolvedIndex = selectedIndex + 1;
 			}
 
-			type SwitchOutcome =
-				| { kind: "invalid"; accountCount: number }
-				| { kind: "save-failed"; label: string }
-				| { kind: "ok"; label: string };
-
-			const outcome = await withAccountStorageTransaction<SwitchOutcome>(
-				async (current, persist) => {
-					const accounts = current?.accounts ?? [];
-					const targetIndex = (resolvedIndex ?? 0) - 1;
-					if (
-						!current ||
-						!Number.isInteger(targetIndex) ||
-						targetIndex < 0 ||
-						targetIndex >= accounts.length
-					) {
-						return { kind: "invalid", accountCount: accounts.length };
-					}
-
-					const now = Date.now();
-					const account = accounts[targetIndex];
-					if (account) {
-						account.lastUsed = now;
-						account.lastSwitchReason = "rotation";
-					}
-
-					const storage = current;
-					storage.activeIndex = targetIndex;
-					storage.activeIndexByFamily = storage.activeIndexByFamily ?? {};
-					for (const family of MODEL_FAMILIES) {
-						storage.activeIndexByFamily[family] = targetIndex;
-					}
-
-					const label = formatCommandAccountLabel(account, targetIndex, {
-						maskEmail,
-						peerAccounts: accounts,
-					});
-					try {
-						await persist(storage);
-					} catch (saveError) {
-						// Lease compromise surfaces through persist() — let it escape
-						// so the wrapper reports a retryable contention error.
-						rethrowIfRetryable(saveError);
-						logWarn("Failed to save account switch", {
-							error: String(saveError),
-						});
-						return { kind: "save-failed", label };
-					}
-					return { kind: "ok", label };
-				},
-			);
+			const outcome = await switchAccount(resolvedIndex);
 
 			if (outcome.kind === "invalid") {
 				if (ui.v2Enabled) {
@@ -188,19 +190,7 @@ export function createCodexSwitchTool(ctx: ToolContext): ToolDefinition {
 				return `Failed to switch to ${outcome.label}: account storage could not be updated.`;
 			}
 
-			try {
-				await clearTuiQuotaSnapshot();
-			} catch (cacheError) {
-				logWarn("Failed to clear TUI quota cache after account switch", {
-					error: String(cacheError),
-				});
-			}
-
-			if (cachedAccountManagerRef.current) {
-				const reloadedManager = await AccountManager.loadFromDisk();
-				cachedAccountManagerRef.current = reloadedManager;
-				accountManagerPromiseRef.current = Promise.resolve(reloadedManager);
-			}
+			if (outcome.kind !== "ok") return "Account selection changed.";
 
 			if (ui.v2Enabled) {
 				return [

@@ -18,8 +18,9 @@ import { loadAccounts } from "./storage.js";
 import { coordinatePersistedRefresh } from "./storage/coordinated-refresh.js";
 import { logInfo, logWarn } from "./logger.js";
 import type { Auth } from "@opencode-ai/sdk";
-import { readV2Status } from "./opencode-v2-status.js";
+import { readV2Status, readV2SwitchAccounts } from "./opencode-v2-status.js";
 import { CodexStatusRpc } from "./opencode-v2-rpc.js";
+import type { createCodexAccountSwitcher } from "./tools/codex-switch.js";
 import { createStorageScope } from "./storage/state.js";
 import { AUTH_LABELS, CODEX_BASE_URL } from "./constants.js";
 import { OAUTH_CALLBACK_PORT } from "./oauth-constants.js";
@@ -143,7 +144,9 @@ export function createV2Fetch(fetcher: (input: Request | string | URL, init?: Re
 }
 
 /** The shared V1 runtime factory, passed in by the package entry. */
-export type CreateV2Runtime = (options: { directory: string }) => Promise<Hooks>;
+export type CreateV2Runtime = (options: { directory: string }) => Promise<Hooks & {
+	switchAccount: ReturnType<typeof createCodexAccountSwitcher>;
+}>;
 
 /**
  * Every member this file calls on the connected SDK; see VERSION COUPLING.
@@ -386,7 +389,14 @@ async function setupScopedV2(
 	try {
 		routing = await readRouting();
 		logInfo("V2 Codex adapter initialized", { enabled: enabled(), directory: context.location.directory });
-		track(await context.rpc.register(CodexStatusRpc, { status: (input) => run(() => readV2Status(input)) }));
+		track(await context.rpc.register(CodexStatusRpc, {
+			status: (input) => run(() => readV2Status(input)),
+			listAccounts: () => run(readV2SwitchAccounts),
+			switchAccount: (input, { signal }) => run(async () => {
+				const { kind } = await runtime.switchAccount(input.index, { fingerprint: input.fingerprint, signal });
+				return { kind };
+			}),
+		}));
 		// V2 runs authorization in the service, where the V1 readline menu cannot run.
 		// Reuse the append-only loopback flow for the primary add-account method.
 		track(await context.integration.transform((editor) => {
