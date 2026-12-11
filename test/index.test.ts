@@ -602,6 +602,7 @@ vi.mock("../lib/accounts.js", () => {
 
 		saveToDiskDebounced() {}
 		async flushPendingSave() {}
+		stagePendingDisables() { return () => {}; }
 		disposeShutdownHandler() {}
 		updateFromAuth() {}
 		clearAuthFailures() {}

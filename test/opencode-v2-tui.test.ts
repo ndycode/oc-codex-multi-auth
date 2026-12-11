@@ -21,6 +21,58 @@ afterEach(() => {
 });
 
 describe("V2 accounts UI", () => {
+	it("switches by number or picker via RPC without submitting a prompt", async () => {
+		vi.useFakeTimers();
+		const slots = new Map<string, () => void>();
+		const commands: Array<{ id: string; slash?: { name: string; arguments?: boolean }; run: (input?: string) => Promise<void> }> = [];
+		const rows = [
+			{ index: 1, label: "First", active: true, enabled: true, fingerprint: "1111111111111111" },
+			{ index: 2, label: "\x1b[7mSecond\x1b[0m", active: false, enabled: true, fingerprint: "2222222222222222" },
+			{ index: 3, label: "Third", active: false, enabled: false, fingerprint: "3333333333333333" },
+		];
+		const status = vi.fn().mockResolvedValue({ text: "ready", details: "ready", accounts: rows });
+		const listAccounts = vi.fn().mockResolvedValue(rows);
+		const switchAccount = vi.fn().mockResolvedValue({ kind: "ok" });
+		const select = vi.fn().mockResolvedValue(2);
+		const show = vi.fn();
+		const prompt = vi.fn();
+		const location = { directory: "/tmp/opencode/project" };
+		const context = {
+			location, renderer: { width: 80 },
+			client: { rpc: () => ({ status, listAccounts, switchAccount }), session: { prompt } },
+			keymap: { layer: (factory: () => { commands: typeof commands }) => commands.push(...factory().commands) },
+			ui: { toast: { show }, dialog: { select }, slot: (claim: { append: string; render: () => void }) => {
+				slots.set(claim.append, claim.render);
+				return vi.fn();
+			} },
+		} as unknown as Plugin.Context;
+		setupV2Tui(context);
+		slots.get("app")?.();
+		await vi.advanceTimersByTimeAsync(0);
+		const command = commands.find((entry) => entry.id === "codex.switch")!;
+		expect(command.slash).toEqual({ name: "codex-switch", arguments: true });
+		await command.run("2");
+		expect(switchAccount).toHaveBeenLastCalledWith({ index: 2 }, expect.objectContaining({ location }));
+		expect(listAccounts).not.toHaveBeenCalled();
+		await command.run();
+		expect(select).toHaveBeenCalledWith(expect.objectContaining({ current: 1, options: [
+			{ title: "1. First", value: 1, description: "Current", disabled: false },
+			{ title: "2. Second", value: 2, description: undefined, disabled: false },
+			{ title: "3. Third", value: 3, description: "Disabled", disabled: true },
+		] }));
+		expect(switchAccount).toHaveBeenLastCalledWith({ index: 2, fingerprint: rows[1]?.fingerprint }, expect.objectContaining({ location }));
+		expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ variant: "success" }));
+		select.mockResolvedValueOnce(undefined);
+		await command.run();
+		await command.run("0");
+		expect(switchAccount).toHaveBeenCalledTimes(2);
+		expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ variant: "warning", message: expect.stringContaining("starting at 1") }));
+		switchAccount.mockResolvedValueOnce({ kind: "changed" });
+		await command.run();
+		expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ variant: "warning", message: expect.stringContaining("Reopen the picker") }));
+		expect(prompt).not.toHaveBeenCalled();
+	});
+
 	it("exposes accounts without a mounted prompt and cleans up polling", async () => {
 		vi.useFakeTimers();
 		const slots = new Map<string, { render: (props: object) => { children: string } | null }>();

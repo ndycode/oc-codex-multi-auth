@@ -324,7 +324,7 @@ function getEnforceableMissingOAuthScopes(scope: string | undefined): string[] {
  * would strand an account the other already vouches for. When none satisfies,
  * the smallest missing set wins so the note reports the best evidence held.
  */
-function getEnforceableMissingOAuthScopesAcross(
+export function getEnforceableMissingOAuthScopesAcross(
 	scopes: (string | undefined)[],
 ): string[] {
 	let fewestMissing: string[] | undefined;

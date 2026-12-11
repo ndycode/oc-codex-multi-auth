@@ -14,6 +14,7 @@
 
 import type { Auth } from "@opencode-ai/sdk";
 import { loadAccounts, type AccountStorageV3, type CooldownReason } from "./storage.js";
+import { withPinnedStorageScope } from "./storage/state.js";
 import type { HybridSelectionOptions } from "./rotation.js";
 import type { RotationStrategy } from "./config.js";
 import type { CustomSelectionRequest } from "./custom-rotation/selection.js";
@@ -91,7 +92,11 @@ export class AccountManager {
 		this.state.initializeFromStorage(authFallback, stored);
 	}
 
-	static async loadFromDisk(authFallback?: OAuthAuthDetails): Promise<AccountManager> {
+	static loadFromDisk(authFallback?: OAuthAuthDetails): Promise<AccountManager> {
+		return withPinnedStorageScope(() => AccountManager.loadPinned(authFallback));
+	}
+
+	private static async loadPinned(authFallback?: OAuthAuthDetails): Promise<AccountManager> {
 		const stored = await loadAccounts();
 		const manager = new AccountManager(authFallback, stored);
 		await manager.recovery.hydrateFromCodexCli();
@@ -427,6 +432,14 @@ export class AccountManager {
 
 	async flushPendingSave(): Promise<void> {
 		await this.persistence.flushPendingSave();
+	}
+
+	static applyManualEnable(record: AccountStorageV3["accounts"][number], clearedAuthFailureCooldown = true): void {
+		AccountPersistence.applyManualEnable(record, clearedAuthFailureCooldown);
+	}
+
+	stagePendingDisables(accounts: readonly AccountStorageV3["accounts"][number][]): () => void {
+		return this.persistence.stagePendingDisables(accounts);
 	}
 
 	disposeShutdownHandler(externalReload = false, clearedSnapshots?: Readonly<AccountStorageV3["accounts"]>): void {

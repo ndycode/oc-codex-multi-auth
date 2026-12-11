@@ -16,9 +16,10 @@ import {
 	type AccountStorageV3,
 } from "../storage.js";
 import { getWorkspaceIdentityKey } from "../storage/identity.js";
+import { captureStorageScope, getStoragePath } from "../storage/state.js";
 import { nowMs } from "../utils.js";
 import { clampNonNegativeInt } from "./rate-limits.js";
-import { hasMissingScopeReauthNote, type AccountState, type ManagedAccount } from "./state.js";
+import { appendAutoDisableNote, getEnforceableMissingOAuthScopesAcross, hasMissingScopeReauthNote, type AccountState, type ManagedAccount } from "./state.js";
 
 const log = createLogger("accounts");
 
@@ -28,7 +29,26 @@ const log = createLogger("accounts");
  */
 const SHUTDOWN_FLUSH_TIMEOUT_MS = 5_000;
 
+type PendingDisable = {
+	refreshToken: string;
+	marker: Parameters<typeof appendAutoDisableNote>[1];
+};
+
+function applyPendingDisable(record: Pick<AccountMetadataV3, "enabled" | "accountNote">, disable: PendingDisable): void {
+	record.enabled = false;
+	record.accountNote = appendAutoDisableNote(record.accountNote, disable.marker);
+}
+
 export class AccountPersistence {
+	// A local write is deliberately ignored by the file watcher (and keychains
+	// have no watcher). Deliver durable disables to already-loaded snapshots,
+	// including one still hydrating before publication, without retaining them.
+	private static readonly live = new Set<WeakRef<AccountPersistence>>();
+	// Every manager, retired ones included: a retired manager's queued save
+	// still carries its pending disables.
+	private static readonly all = new Set<WeakRef<AccountPersistence>>();
+	private readonly self = new WeakRef(this);
+	private readonly pool = captureStorageScope();
 	private saveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 	private pendingSave: Promise<void> | null = null;
 	private shutdownHandler: (() => Promise<void>) | null = null;
@@ -42,17 +62,86 @@ export class AccountPersistence {
 	// the account. Comparing it to the on-disk token at merge time keeps the
 	// disable from overriding a re-login: a rotated credential means another
 	// process already repaired the slot, so its enabled state wins.
-	private readonly pendingDisabledAccounts = new Map<string, string>();
+	private readonly pendingDisabledAccounts = new Map<string, PendingDisable>();
 	private externalReloadSnapshot?: Map<string, Pick<AccountMetadataV3,
 		"rateLimitResetTimes" | "coolingDownUntil" | "quotaExhaustedUntil" | "quotaExhaustedStampAt">>;
 
-	constructor(private readonly state: AccountState) {}
+	constructor(private readonly state: AccountState) {
+		for (const refs of [AccountPersistence.live, AccountPersistence.all]) {
+			for (const ref of refs) if (!ref.deref()) refs.delete(ref);
+			refs.add(this.self);
+		}
+	}
 
-	markAccountDisabled(account: ManagedAccount): void {
-		this.pendingDisabledAccounts.set(
-			getWorkspaceIdentityKey(account),
-			account.refreshToken,
-		);
+	/**
+	 * A manual enable outranks an automatic disable this process queued but has
+	 * not saved yet, and live managers adopt it like a delivered disable. Call it
+	 * under the storage lease, after the enable persists, so no later save of
+	 * this pool can re-apply the disable.
+	 */
+	static applyManualEnable(record: AccountMetadataV3, clearedAuthFailureCooldown = true): void {
+		const path = getStoragePath();
+		const identity = getWorkspaceIdentityKey(record);
+		for (const ref of AccountPersistence.all) {
+			const peer = ref.deref();
+			if (!peer) {
+				AccountPersistence.all.delete(ref);
+				continue;
+			}
+			if (peer.pool.path !== path) continue;
+			peer.pendingDisabledAccounts.delete(identity);
+			if (!AccountPersistence.live.has(peer.self)) continue;
+			for (const account of peer.state.accounts) {
+				if (getWorkspaceIdentityKey(account) !== identity) continue;
+				// Same required-scope rule a fresh load applies to this grant.
+				if (getEnforceableMissingOAuthScopesAcross([record.oauthScope, account.oauthScope]).length > 0) continue;
+				account.enabled = record.enabled;
+				account.accountNote = record.accountNote;
+				// Other cooldowns are fresh evidence this enable did not touch.
+				if (clearedAuthFailureCooldown && account.cooldownReason === "auth-failure") {
+					delete account.coolingDownUntil;
+					delete account.cooldownReason;
+				}
+			}
+		}
+	}
+
+	private deliverDisables(records: readonly AccountMetadataV3[], pending: ReadonlyMap<string, PendingDisable>): void {
+		if (!pending.size) return;
+		const committed = new Map<string, PendingDisable>();
+		for (const record of records) {
+			const key = getWorkspaceIdentityKey(record);
+			const disable = pending.get(key);
+			if (record.enabled === false && disable?.refreshToken === record.refreshToken) committed.set(key, disable);
+		}
+		for (const ref of AccountPersistence.live) {
+			const peer = ref.deref();
+			if (!peer || peer.pool.path !== this.pool.path) continue;
+			for (const account of peer.state.accounts) {
+				const disable = committed.get(getWorkspaceIdentityKey(account));
+				if (disable?.refreshToken === account.refreshToken) applyPendingDisable(account, disable);
+			}
+		}
+	}
+
+	markAccountDisabled(account: ManagedAccount, marker: PendingDisable["marker"]): void {
+		this.pendingDisabledAccounts.set(getWorkspaceIdentityKey(account), { refreshToken: account.refreshToken, marker });
+	}
+
+	stagePendingDisables(accounts: readonly AccountMetadataV3[]): () => void {
+		// The switch transaction can belong to a newly selected pool while the
+		// cached manager still belongs to its predecessor.
+		if (this.pool.path !== getStoragePath()) return () => {};
+		const pending = new Map(this.pendingDisabledAccounts);
+		for (const account of accounts) {
+			const disable = pending.get(getWorkspaceIdentityKey(account));
+			if (disable?.refreshToken === account.refreshToken) applyPendingDisable(account, disable);
+		}
+		// Acknowledge only after the caller has durably saved this snapshot.
+		return () => {
+			this.deliverDisables(accounts, pending);
+			this.clearSavedDisables(pending);
+		};
 	}
 
 	async saveToDisk(repairScopes = false): Promise<void> {
@@ -111,16 +200,20 @@ export class AccountPersistence {
 		// persisting. Membership comes from disk: another process may have
 		// added an account before this manager's file watcher reloads it, or
 		// explicitly removed one that this manager still holds in memory.
-		await withAccountStorageTransaction(async (current, persist) => {
+		await this.pool.run(() => withAccountStorageTransaction(async (current, persist) => {
+			const pendingDisables = new Map(this.pendingDisabledAccounts);
 			if (this.disposed) {
 				// Disposal landed while this save was already in flight — after
 				// the timer had fired, so cancelling the timer could not stop it.
 				// Its account list belongs to a manager that has been replaced,
 				// so persisting it wholesale would delete whatever the successor
 				// has since loaded or added. Degrade to the volatile merge, which
-				// keeps the rate-limit and cooldown state this snapshot carries
-				// without touching membership.
-				if (current) await persist(this.mergeVolatileState(current));
+				// keeps safety state without touching membership or selection.
+				if (!current) return;
+				const merged = this.mergeVolatileState(current, pendingDisables);
+				await persist(merged);
+				this.deliverDisables(merged.accounts, pendingDisables);
+				this.clearSavedDisables(pendingDisables);
 				return;
 			}
 			if (current) {
@@ -148,11 +241,11 @@ export class AccountPersistence {
 					// carries the credential that failed. A rotated token means a
 					// re-login already repaired the slot, and a stale snapshot must
 					// not put it back out of rotation.
-					const disabledToken = this.pendingDisabledAccounts.get(
-						getWorkspaceIdentityKey(account),
-					);
-					if (disabledToken !== undefined && disabledToken === account.refreshToken) {
-						return { ...mine, enabled: false };
+					const disable = pendingDisables.get(getWorkspaceIdentityKey(account));
+					if (disable?.refreshToken === account.refreshToken) {
+						const disabled = { ...mine, accountNote: account.accountNote };
+						applyPendingDisable(disabled, disable);
+						return disabled;
 					}
 					if (repairScopes && account.enabled === false &&
 						hasMissingScopeReauthNote(account.accountNote) && mine.enabled !== false) {
@@ -182,15 +275,22 @@ export class AccountPersistence {
 				}
 			}
 			await persist(storage);
-			this.pendingDisabledAccounts.clear();
+			this.deliverDisables(storage.accounts, pendingDisables);
+			this.clearSavedDisables(pendingDisables);
 			this.state.consumeAddedAccountIdentities();
-		});
+		}));
+	}
+
+	private clearSavedDisables(saved: ReadonlyMap<string, PendingDisable>): void {
+		for (const [identity, disable] of saved) {
+			if (this.pendingDisabledAccounts.get(identity) === disable) this.pendingDisabledAccounts.delete(identity);
+		}
 	}
 
 	/**
 	 * Persist only the volatile rotation state this manager holds: rate-limit
 	 * blocks, cooldowns, and last-used stamps, each resolved to whichever side
-	 * runs longer or later.
+	 * runs longer or later, plus pending disables for still-matching credentials.
 	 *
 	 * Account membership, credentials, and the active-index routing are taken
 	 * from `disk` untouched. That is what makes the write safe for a manager
@@ -201,7 +301,7 @@ export class AccountPersistence {
 	 * {@link adoptLongerDiskRateLimits} leaves it alone: a missing block is
 	 * self-correcting from the next response's quota headers.
 	 */
-	private mergeVolatileState(disk: AccountStorageV3): AccountStorageV3 {
+	private mergeVolatileState(disk: AccountStorageV3, pendingDisables: ReadonlyMap<string, PendingDisable>): AccountStorageV3 {
 		const now = nowMs();
 		const mineByIdentity = new Map<string, AccountState["accounts"][number]>();
 		for (const account of this.state.accounts) {
@@ -211,10 +311,13 @@ export class AccountPersistence {
 		return {
 			...disk,
 			accounts: disk.accounts.map((record) => {
-				const mine = mineByIdentity.get(getWorkspaceIdentityKey(record));
-				if (!mine) return record;
-				const superseded = this.externalReloadSnapshot?.get(getWorkspaceIdentityKey(record));
+				const identity = getWorkspaceIdentityKey(record);
+				const mine = mineByIdentity.get(identity);
+				const disable = pendingDisables.get(identity);
 				const merged: AccountMetadataV3 = { ...record };
+				if (disable?.refreshToken === record.refreshToken) applyPendingDisable(merged, disable);
+				if (!mine) return merged;
+				const superseded = this.externalReloadSnapshot?.get(identity);
 
 				// Longest-block-wins per quota key, matching adoptLongerDiskRateLimits.
 				// Only blocks still in the future are carried, so an entry this
@@ -571,6 +674,7 @@ export class AccountPersistence {
 	 * already fired must still be marked here.
 	 */
 	disposeShutdownHandler(externalReload = false, clearedSnapshots?: readonly AccountMetadataV3[]): void {
+		AccountPersistence.live.delete(this.self);
 		if (clearedSnapshots) {
 			this.externalReloadSnapshot = new Map(clearedSnapshots.map((account) => [
 				getWorkspaceIdentityKey(account),
@@ -580,6 +684,7 @@ export class AccountPersistence {
 		if (externalReload) {
 			// Only evidence acquired after an external reload may be saved by an
 			// in-flight request holding this superseded manager.
+			this.pendingDisabledAccounts.clear();
 			this.externalReloadSnapshot = new Map(this.state.accounts.map((account) => [
 				getWorkspaceIdentityKey(account),
 				{ ...account, rateLimitResetTimes: { ...account.rateLimitResetTimes } },

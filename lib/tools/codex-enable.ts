@@ -153,6 +153,7 @@ export function createCodexEnableTool(ctx: ToolContext): ToolDefinition {
 						peerAccounts: accounts,
 					});
 					if (account.enabled !== false) {
+						AccountManager.applyManualEnable(account, false);
 						return { kind: "already-enabled", label };
 					}
 
@@ -178,6 +179,7 @@ export function createCodexEnableTool(ctx: ToolContext): ToolDefinition {
 						});
 						return { kind: "save-failed", label };
 					}
+					AccountManager.applyManualEnable(account);
 					return { kind: "ok", label, wasAutoDisabled };
 				},
 			);

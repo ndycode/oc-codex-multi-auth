@@ -46,6 +46,7 @@ export function withStorageLock<T>(fn: () => Promise<T>): Promise<T> {
 /** Create an independent path/listener set for one V2 location or the V1 default. */
 function newStorageState() {
   return {
+    generation: 0,
     currentStoragePath: null as string | null,
     currentLegacyProjectStoragePath: null as string | null,
     currentProjectRoot: null as string | null,
@@ -88,9 +89,11 @@ export function createStorageScope() {
  * inside the pin still applies — but to the real scope, where it takes effect
  * only after the pin is released.
  */
-export function withPinnedStorageScope<T>(operation: () => T): T {
+export function captureStorageScope() {
   const current = state();
+  const live = mutableState();
   const snapshot: ReturnType<typeof newStorageState> = {
+    generation: current.generation,
     currentStoragePath: current.currentStoragePath,
     currentLegacyProjectStoragePath: current.currentLegacyProjectStoragePath,
     currentProjectRoot: current.currentProjectRoot,
@@ -98,7 +101,15 @@ export function withPinnedStorageScope<T>(operation: () => T): T {
     // targets the real scope, so this set is never populated.
     storagePathListeners: new Set<() => void>(),
   };
-  return pinnedScope.run(snapshot, operation);
+  return {
+    path: getStoragePath(),
+    isCurrent: () => live.generation === snapshot.generation,
+    run: <T>(operation: () => T): T => pinnedScope.run(snapshot, operation),
+  };
+}
+
+export function withPinnedStorageScope<T>(operation: () => T): T {
+  return captureStorageScope().run(operation);
 }
 
 /** Listen only for path changes in the current storage scope. */
@@ -116,7 +127,10 @@ function notifyStoragePathChanged(): void {
 /** Select project-scoped account files, or clear the selection for global storage. */
 export function setStoragePath(projectPath: string | null): void {
   const current = mutableState();
+  const previousPath = current.currentStoragePath;
+  const previousRoot = current.currentProjectRoot;
   if (!projectPath) {
+    if (previousPath !== null || previousRoot !== null) current.generation++;
     current.currentStoragePath = null;
     current.currentLegacyProjectStoragePath = null;
     current.currentProjectRoot = null;
@@ -134,12 +148,14 @@ export function setStoragePath(projectPath: string | null): void {
     current.currentLegacyProjectStoragePath = null;
     current.currentProjectRoot = null;
   }
+  if (current.currentStoragePath !== previousPath || current.currentProjectRoot !== previousRoot) current.generation++;
   notifyStoragePathChanged();
 }
 
 /** Override the active file without assigning a project identity (e.g. CLI/tests). */
 export function setStoragePathDirect(path: string | null): void {
   const current = mutableState();
+  if (path !== current.currentStoragePath || current.currentProjectRoot !== null) current.generation++;
   current.currentStoragePath = path;
   current.currentLegacyProjectStoragePath = null;
   current.currentProjectRoot = null;

@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createOpencodeClient } from "@opencode-ai/sdk";
 import type { ToolContext } from "../lib/tools/index.js";
+import type { createCodexAccountSwitcher } from "../lib/tools/codex-switch.js";
 
 const captured = vi.hoisted((): {
 	context?: ToolContext;
+	switchAccount?: ReturnType<typeof createCodexAccountSwitcher>;
 	listener?: () => void;
 	onWatch?: () => void;
 	onQuotaProbe?: () => Promise<void>;
@@ -30,7 +32,11 @@ vi.mock("node:fs/promises", async (original) => {
 	};
 });
 vi.mock("../lib/tools/index.js", () => ({
-	createToolRegistry: (context: ToolContext) => { captured.context = context; return {}; },
+	createToolRegistry: (context: ToolContext, switchAccount: ReturnType<typeof createCodexAccountSwitcher>) => {
+		captured.context = context;
+		captured.switchAccount = switchAccount;
+		return {};
+	},
 }));
 vi.mock("../lib/quota-notifications.js", () => ({
 	createQuotaMonitor: () => ({
@@ -53,7 +59,7 @@ vi.mock("../lib/storage.js", async (original) => ({
 import { OpenAIOAuthPlugin } from "../index.js";
 import { AccountManager } from "../lib/accounts.js";
 import * as logger from "../lib/logger.js";
-import { saveAccounts, setStoragePathDirect } from "../lib/storage.js";
+import { saveAccounts, setStoragePathDirect, withAccountStorageTransaction } from "../lib/storage.js";
 import { unwatchFile, watchFile } from "node:fs";
 
 describe("accounts live reload", () => {
@@ -96,6 +102,7 @@ describe("accounts live reload", () => {
 		// instead of the bounded-by-default production behavior.
 		vi.stubEnv("CODEX_RETRY_ALL_UNBOUNDED", "1");
 		directory = await fs.mkdtemp(join(tmpdir(), "accounts-live-reload-"));
+		vi.stubEnv("OPENCODE_STATE_DIR", directory);
 		path = join(directory, "accounts.json");
 		setStoragePathDirect(path);
 		await fs.writeFile(path, JSON.stringify(storage(true)));
@@ -112,6 +119,187 @@ describe("accounts live reload", () => {
 		const sdk = await Reflect.apply(loader, undefined, [async () => ({ type: "api", key: "test" }), {}]);
 		request = sdk.fetch;
 	});
+	it("waits for the refresh tool's cache reload before starting a switch", async () => {
+		const pool = storage(true);
+		pool.accounts.push({ ...pool.accounts[0]!, accountId: "FAKE_SECOND", refreshToken: "FAKE_SECOND_REFRESH" });
+		await saveAccounts(pool);
+		const paused = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const load = AccountManager.loadFromDisk;
+		vi.spyOn(AccountManager, "loadFromDisk").mockImplementationOnce(async () => {
+			const old = await load();
+			paused.resolve();
+			await resume.promise;
+			return old;
+		});
+		const reload = captured.context!.reloadCachedAccountManager();
+		await paused.promise;
+		const switched = captured.switchAccount!(2, { signal: new AbortController().signal });
+		try {
+			// Let an unqueued switch reach the storage mutex, then take a
+			// read lease behind any transactions that have already started.
+			await Promise.resolve();
+			const active = await withAccountStorageTransaction(async (current) => current?.activeIndex);
+			expect(active).toBe(0);
+		} finally {
+			resume.resolve();
+		}
+		await reload;
+		await expect(switched).resolves.toMatchObject({ kind: "ok" });
+		const manager = captured.context!.cachedAccountManagerRef.current;
+		expect(manager?.getCurrentAccount()?.index).toBe(1);
+		await expect(captured.context!.accountManagerPromiseRef.current).resolves.toBe(manager);
+		expect(JSON.parse(await fs.readFile(path, "utf8")).activeIndex).toBe(1);
+	});
+	async function seedTwoAccountCache() {
+		const pool = storage(true);
+		pool.accounts.push({ ...pool.accounts[0]!, accountId: "FAKE_SECOND", refreshToken: "FAKE_SECOND_REFRESH" });
+		await saveAccounts(pool);
+		const ctx = captured.context!;
+		const seeded = await AccountManager.loadFromDisk();
+		ctx.cachedAccountManagerRef.current = seeded;
+		ctx.accountManagerPromiseRef.current = Promise.resolve(seeded);
+		const paused = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const load = AccountManager.loadFromDisk;
+		const spy = vi.spyOn(AccountManager, "loadFromDisk").mockImplementationOnce(async () => {
+			const loaded = await load();
+			paused.resolve();
+			await resume.promise;
+			return loaded;
+		});
+		return { ctx, seeded, paused, resume, spy, load };
+	}
+	it("installs a metadata reload and a switch in queue order", async () => {
+		const { ctx, paused, resume, spy, load } = await seedTwoAccountCache();
+		let reloadStarted = false;
+		spy.mockImplementationOnce(() => {
+			reloadStarted = true;
+			return load();
+		});
+		const switched = captured.switchAccount!(2, { signal: new AbortController().signal });
+		await paused.promise;
+		const reload = ctx.reloadAccountManagerAfterWrite();
+		// With nothing to flush, an unordered reload reaches its load in a few
+		// microtasks. A queued one cannot start until the switch finishes.
+		for (let tick = 0; tick < 50; tick++) await Promise.resolve();
+		expect(reloadStarted).toBe(false);
+		resume.resolve();
+		await expect(switched).resolves.toMatchObject({ kind: "ok" });
+		await reload;
+		const manager = ctx.cachedAccountManagerRef.current;
+		expect(manager?.getCurrentAccount()?.index).toBe(1);
+		await expect(ctx.accountManagerPromiseRef.current).resolves.toBe(manager);
+	});
+	it("makes a bootstrap during a cold switch wait for the switch's manager", async () => {
+		const { ctx, seeded, paused, resume } = await seedTwoAccountCache();
+		seeded.disposeShutdownHandler();
+		ctx.cachedAccountManagerRef.current = null;
+		ctx.accountManagerPromiseRef.current = null;
+		const switched = captured.switchAccount!(2, { signal: new AbortController().signal });
+		await paused.promise;
+		const bootstrap = ctx.accountManagerPromiseRef.current;
+		expect(bootstrap).not.toBeNull();
+		resume.resolve();
+		await expect(switched).resolves.toMatchObject({ kind: "ok" });
+		const manager = await bootstrap!;
+		expect(manager).toBe(ctx.cachedAccountManagerRef.current);
+		expect(manager.getCurrentAccount()?.index).toBe(1);
+	});
+	it("settles a cold switch's reserved load when every read fails", async () => {
+		const { ctx, seeded, spy } = await seedTwoAccountCache();
+		seeded.disposeShutdownHandler();
+		ctx.cachedAccountManagerRef.current = null;
+		ctx.accountManagerPromiseRef.current = null;
+		spy.mockReset().mockRejectedValue(new Error("FAKE_READ_FAILURE"));
+		await expect(captured.switchAccount!(2, { signal: new AbortController().signal })).rejects.toThrow("FAKE_READ_FAILURE");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(ctx.accountManagerPromiseRef.current).toBeNull();
+		expect(ctx.cachedAccountManagerRef.current).toBeNull();
+	});
+	it("frees the load slot after a cold switch that commits nothing", async () => {
+		const { ctx, seeded, spy } = await seedTwoAccountCache();
+		seeded.disposeShutdownHandler();
+		ctx.cachedAccountManagerRef.current = null;
+		ctx.accountManagerPromiseRef.current = null;
+		spy.mockReset();
+		const switched = captured.switchAccount!(9, { signal: new AbortController().signal });
+		await Promise.resolve();
+		const racedLoad = ctx.accountManagerPromiseRef.current;
+		expect(racedLoad).not.toBeNull();
+		await expect(switched).resolves.toMatchObject({ kind: "invalid" });
+		await expect(racedLoad).rejects.toThrow("retry");
+		expect(ctx.accountManagerPromiseRef.current).toBeNull();
+		expect(ctx.cachedAccountManagerRef.current).toBeNull();
+		expect(spy).not.toHaveBeenCalled();
+	});
+	it("applies the host credential when the loader joins a cold switch's load", async () => {
+		const { ctx, seeded, paused, resume } = await seedTwoAccountCache();
+		seeded.disposeShutdownHandler();
+		ctx.cachedAccountManagerRef.current = null;
+		ctx.accountManagerPromiseRef.current = null;
+		const switched = captured.switchAccount!(2, { signal: new AbortController().signal });
+		await paused.promise;
+		const loader = plugin.auth!.loader!;
+		const loaded = Reflect.apply(loader, undefined, [async () => ({
+			type: "oauth", refresh: "FAKE_HOST_REFRESH", access: "FAKE_HOST_ACCESS", expires: Date.now() + 3_600_000,
+		}), {}]);
+		resume.resolve();
+		await expect(switched).resolves.toMatchObject({ kind: "ok" });
+		await loaded;
+		const manager = ctx.cachedAccountManagerRef.current!;
+		expect(manager.hasRefreshToken("FAKE_HOST_REFRESH")).toBe(true);
+		expect(manager.getCurrentAccount()?.index).toBe(1);
+	});
+	it("drops a queued cache reload once the runtime is disposed", async () => {
+		const { ctx, seeded, paused, resume, spy } = await seedTwoAccountCache();
+		const first = ctx.reloadCachedAccountManager();
+		await paused.promise;
+		const queued = ctx.reloadCachedAccountManager();
+		const disposed = plugin.event?.({ event: { type: "server.instance.disposed", properties: { directory } } });
+		resume.resolve();
+		await Promise.all([first, queued, disposed]);
+		expect(spy).toHaveBeenCalledOnce();
+		expect(ctx.cachedAccountManagerRef.current).toBe(seeded);
+	});
+	it.each([
+		{ operation: "switch", changePath: true },
+		{ operation: "switch", changePath: false },
+		{ operation: "reload", changePath: true },
+	])("does not publish a paused $operation over a newer manager (pool changed: $changePath)", async ({ operation, changePath }) => {
+		const pool = storage(true);
+		pool.accounts.push({ ...pool.accounts[0]!, accountId: "FAKE_A2", refreshToken: "FAKE_A2_REFRESH" });
+		await saveAccounts(pool);
+		const paused = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const load = AccountManager.loadFromDisk;
+		vi.spyOn(AccountManager, "loadFromDisk").mockImplementationOnce(async () => {
+			const stale = await load();
+			paused.resolve();
+			await resume.promise;
+			return stale;
+		});
+		const ctx = captured.context!;
+		const pending = operation === "switch" ? captured.switchAccount!(2, { signal: new AbortController().signal }) : ctx.reloadCachedAccountManager();
+		await paused.promise;
+		try {
+			if (changePath) setStoragePathDirect(join(directory, "other.json"));
+			ctx.invalidateAccountManagerCache();
+			const other = storage(true);
+			other.accounts[0]!.accountId = "FAKE_NEW";
+			await saveAccounts(other);
+			const fresh = await load();
+			ctx.cachedAccountManagerRef.current = fresh;
+			ctx.accountManagerPromiseRef.current = Promise.resolve(fresh);
+			resume.resolve();
+			const result = await pending;
+			if (operation === "switch") expect(result).toEqual({ kind: "changed" });
+			expect(ctx.cachedAccountManagerRef.current).toBe(fresh);
+			await expect(ctx.accountManagerPromiseRef.current).resolves.toBe(fresh);
+			expect(fresh.getCurrentAccount()?.accountId).toBe("FAKE_NEW");
+		} finally { resume.resolve(); }
+	});
+
 	afterEach(async () => {
 		await plugin?.event?.({ event: { type: "server.instance.disposed", properties: { directory } } });
 		await captured.context?.cachedAccountManagerRef.current?.flushPendingSave();

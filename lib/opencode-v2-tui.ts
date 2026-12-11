@@ -123,6 +123,64 @@ export function setupV2Tui(context: Plugin.Context) {
 						});
 					},
 				}, {
+					id: "codex.switch", title: "Switch Codex account", group: "Codex", palette: true,
+					slash: { name: "codex-switch", arguments: true },
+					description: "Pick an account or enter its number",
+					async run(input) {
+						const arg = input?.trim() ?? "";
+						let index = Number(arg);
+						let fingerprint: string | undefined;
+						const options = {
+							location: context.location ?? context.data.location.default(), signal: controller.signal,
+						};
+						const warn = (message: string) => {
+							if (!disposed) context.ui.toast.show({ title: "Codex accounts", message, variant: "warning" });
+						};
+						if (arg && (!/^[1-9]\d*$/.test(arg) || !Number.isSafeInteger(index))) {
+							warn("Use /codex-switch or /codex-switch NUMBER (starting at 1).");
+							return;
+						}
+						try {
+							if (!arg) {
+								const rows = await rpc.listAccounts({}, options);
+								if (disposed) return;
+								if (!rows.some((row) => row.enabled)) {
+									warn("No enabled accounts in this pool.");
+									return;
+								}
+								const picked = await context.ui.dialog.select({
+									title: "Switch Codex account",
+									current: rows.find((row) => row.active && row.enabled)?.index,
+									options: rows.map((row) => ({
+										title: `${row.index}. ${sanitizeDisplayText(row.label) ?? "unknown"}`,
+											value: row.index,
+											disabled: !row.enabled,
+											description: !row.enabled ? "Disabled" : row.active ? "Current" : undefined,
+									})),
+								});
+								const selected = rows.find((row) => row.index === picked && row.enabled);
+								if (disposed || !selected) return;
+								({ index, fingerprint } = selected);
+							}
+							const { kind } = await rpc.switchAccount({ index, fingerprint }, options);
+							if (disposed) return;
+							if (kind === "ok") {
+								context.ui.toast.show({ title: "Codex accounts", message: `Switched to account ${index}.`, variant: "success" });
+								await refresh();
+								return;
+							}
+							warn({
+								invalid: `Account ${index} is not in this pool.`,
+								disabled: `Account ${index} is disabled.`,
+								"saved-disabled": `Selection saved, but account ${index} is now disabled.`,
+								changed: "The account list changed. Reopen the picker.",
+								"save-failed": "The account switch could not be saved.",
+							}[kind]);
+						} catch {
+							warn("Could not confirm the switch. Check /codex-accounts and the OpenCode service.");
+						}
+					},
+				}, {
 					id: "codex.accounts", title: "Codex accounts", group: "Codex", palette: true,
 					slash: { name: "codex-accounts" },
 					async run() {
@@ -133,7 +191,7 @@ export function setupV2Tui(context: Plugin.Context) {
 								? "Account storage: this project uses its own pool. If it has no account file yet, an existing global pool is used to seed it; later changes stay in this project."
 								: accountStorage() === "global"
 									? "Account storage: the global pool is shared across projects."
-									: "Account storage: unavailable — retry shortly to check which pool is in use."}\nTo change this, set "perProjectAccounts" to true (per-project) or false (global) in ~/.opencode/openai-codex-auth-config.json, then restart the OpenCode service and TUI. CODEX_AUTH_PER_PROJECT_ACCOUNTS overrides this setting: 1 enables per-project storage; 0 disables it.\n\nAdd an account: run opencode auth login${accountStorage() === "project" ? " from this project directory" : ""}, then select OpenAI → Codex OAuth (Add account — ChatGPT Plus/Pro). Repeat for each account, using a private browser window to choose a different login.`,
+									: "Account storage: unavailable — retry shortly to check which pool is in use."}\nTo change this, set "perProjectAccounts" to true (per-project) or false (global) in ~/.opencode/openai-codex-auth-config.json, then restart the OpenCode service and TUI. CODEX_AUTH_PER_PROJECT_ACCOUNTS overrides this setting: 1 enables per-project storage; 0 disables it.\n\nUse /codex-switch to pick an account, or /codex-switch NUMBER to select one directly.\n\nAdd an account: run opencode auth login${accountStorage() === "project" ? " from this project directory" : ""}, then select OpenAI → Codex OAuth (Add account — ChatGPT Plus/Pro). Repeat for each account, using a private browser window to choose a different login.`,
 						});
 					},
 				}],

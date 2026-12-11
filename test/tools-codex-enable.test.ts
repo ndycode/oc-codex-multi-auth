@@ -15,7 +15,7 @@ vi.mock("../lib/storage.js", () => ({
 }));
 
 vi.mock("../lib/accounts.js", () => ({
-	AccountManager: { loadFromDisk: vi.fn(async () => ({})) },
+	AccountManager: { loadFromDisk: vi.fn(async () => ({})), applyManualEnable: vi.fn() },
 }));
 
 import { loadAccounts, withAccountStorageTransaction } from "../lib/storage.js";

@@ -317,7 +317,7 @@ export class AccountRecovery {
 					candidate.accountNote,
 					AUTH_FAILURE_DISABLE_NOTE_MARKER,
 				);
-				this.persistence.markAccountDisabled(candidate);
+				this.persistence.markAccountDisabled(candidate, AUTH_FAILURE_DISABLE_NOTE_MARKER);
 				disabled++;
 			}
 		}
@@ -335,7 +335,7 @@ export class AccountRecovery {
 					candidate.accountNote,
 					WORKSPACE_DEACTIVATED_NOTE_MARKER,
 				);
-				this.persistence.markAccountDisabled(candidate);
+				this.persistence.markAccountDisabled(candidate, WORKSPACE_DEACTIVATED_NOTE_MARKER);
 				disabled++;
 			}
 		}
