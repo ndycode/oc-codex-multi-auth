@@ -51,8 +51,9 @@ function collectCurrentDocumentationFiles(): string[] {
 		"skills/oc-codex-setup/SKILL.md",
 		"test/AGENTS.md",
 		"test/README.md",
+		// Release notes record what shipped at the time, old versions included.
 		...collectRepoFiles("docs").filter((relativePath) =>
-			/\.(?:md|yml)$/.test(relativePath),
+			/\.(?:md|yml)$/.test(relativePath) && !relativePath.startsWith("docs/releases/"),
 		),
 	].sort();
 }
