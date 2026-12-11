@@ -231,6 +231,17 @@ describe("AccountManager.disposeShutdownHandler", () => {
 		expect(peer.getAccountAt(0)?.accountNote).toBe("Enabled by hand");
 	});
 
+	it("does not let a manual enable bypass a live peer's scope check", async () => {
+		const storage = storageOf(ON_DISK_ACCOUNTS);
+		storage.accounts[0]!.oauthScope = "openid profile";
+		const peer = new AccountManager(undefined, storage);
+		managers.push(peer);
+		expect(peer.getAccountAt(0)?.enabled).toBe(false);
+		const enabled = { ...storage.accounts[0]!, enabled: undefined, accountNote: "Enabled by hand" };
+		AccountManager.applyManualEnable(enabled);
+		expect(peer.getAccountAt(0)?.enabled).toBe(false);
+	});
+
 	it.each([
 		{ relogin: false, failFlush: false },
 		{ relogin: true, failFlush: false },

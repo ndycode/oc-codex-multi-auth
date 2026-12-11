@@ -19,7 +19,7 @@ import { getWorkspaceIdentityKey } from "../storage/identity.js";
 import { captureStorageScope, getStoragePath } from "../storage/state.js";
 import { nowMs } from "../utils.js";
 import { clampNonNegativeInt } from "./rate-limits.js";
-import { appendAutoDisableNote, hasMissingScopeReauthNote, type AccountState, type ManagedAccount } from "./state.js";
+import { appendAutoDisableNote, getEnforceableMissingOAuthScopesAcross, hasMissingScopeReauthNote, type AccountState, type ManagedAccount } from "./state.js";
 
 const log = createLogger("accounts");
 
@@ -93,6 +93,8 @@ export class AccountPersistence {
 			if (!AccountPersistence.live.has(peer.self)) continue;
 			for (const account of peer.state.accounts) {
 				if (getWorkspaceIdentityKey(account) !== identity) continue;
+				// Same required-scope rule a fresh load applies to this grant.
+				if (getEnforceableMissingOAuthScopesAcross([record.oauthScope, account.oauthScope]).length > 0) continue;
 				account.enabled = record.enabled;
 				account.accountNote = record.accountNote;
 				account.coolingDownUntil = record.coolingDownUntil;
