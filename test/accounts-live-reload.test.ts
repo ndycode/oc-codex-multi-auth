@@ -206,6 +206,17 @@ describe("accounts live reload", () => {
 		expect(manager).toBe(ctx.cachedAccountManagerRef.current);
 		expect(manager.getCurrentAccount()?.index).toBe(1);
 	});
+	it("settles a cold switch's reserved load when every read fails", async () => {
+		const { ctx, seeded, spy } = await seedTwoAccountCache();
+		seeded.disposeShutdownHandler();
+		ctx.cachedAccountManagerRef.current = null;
+		ctx.accountManagerPromiseRef.current = null;
+		spy.mockReset().mockRejectedValue(new Error("FAKE_READ_FAILURE"));
+		await expect(captured.switchAccount!(2, { signal: new AbortController().signal })).rejects.toThrow("FAKE_READ_FAILURE");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(ctx.accountManagerPromiseRef.current).toBeNull();
+		expect(ctx.cachedAccountManagerRef.current).toBeNull();
+	});
 	it("drops a queued cache reload once the runtime is disposed", async () => {
 		const { ctx, seeded, paused, resume, spy } = await seedTwoAccountCache();
 		const first = ctx.reloadCachedAccountManager();

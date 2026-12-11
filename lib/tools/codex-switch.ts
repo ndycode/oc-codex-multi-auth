@@ -65,7 +65,7 @@ export function createCodexAccountSwitcher(ctx: ToolContext, enqueue = createAcc
 			} else {
 				const load = AccountManager.loadFromDisk();
 				settle(load);
-				void load.catch(() => {
+				void reserved.catch(() => {
 					if (ctx.accountManagerPromiseRef.current === reserved) ctx.accountManagerPromiseRef.current = null;
 				});
 			}
