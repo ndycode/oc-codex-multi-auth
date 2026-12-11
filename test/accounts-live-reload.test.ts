@@ -168,22 +168,43 @@ describe("accounts live reload", () => {
 			await resume.promise;
 			return loaded;
 		});
-		return { ctx, seeded, paused, resume, spy };
+		return { ctx, seeded, paused, resume, spy, load };
 	}
 	it("installs a metadata reload and a switch in queue order", async () => {
-		vi.useRealTimers();
-		const { ctx, paused, resume } = await seedTwoAccountCache();
+		const { ctx, paused, resume, spy, load } = await seedTwoAccountCache();
+		let reloadStarted = false;
+		spy.mockImplementationOnce(() => {
+			reloadStarted = true;
+			return load();
+		});
 		const switched = captured.switchAccount!(2, { signal: new AbortController().signal });
 		await paused.promise;
 		const reload = ctx.reloadAccountManagerAfterWrite();
-		// An unordered reload would install during this window, mid-switch.
-		await Promise.race([reload, new Promise((resolve) => setTimeout(resolve, 200))]);
+		// With nothing to flush, an unordered reload reaches its load in a few
+		// microtasks. A queued one cannot start until the switch finishes.
+		for (let tick = 0; tick < 50; tick++) await Promise.resolve();
+		expect(reloadStarted).toBe(false);
 		resume.resolve();
 		await expect(switched).resolves.toMatchObject({ kind: "ok" });
 		await reload;
 		const manager = ctx.cachedAccountManagerRef.current;
 		expect(manager?.getCurrentAccount()?.index).toBe(1);
 		await expect(ctx.accountManagerPromiseRef.current).resolves.toBe(manager);
+	});
+	it("makes a bootstrap during a cold switch wait for the switch's manager", async () => {
+		const { ctx, seeded, paused, resume } = await seedTwoAccountCache();
+		seeded.disposeShutdownHandler();
+		ctx.cachedAccountManagerRef.current = null;
+		ctx.accountManagerPromiseRef.current = null;
+		const switched = captured.switchAccount!(2, { signal: new AbortController().signal });
+		await paused.promise;
+		const bootstrap = ctx.accountManagerPromiseRef.current;
+		expect(bootstrap).not.toBeNull();
+		resume.resolve();
+		await expect(switched).resolves.toMatchObject({ kind: "ok" });
+		const manager = await bootstrap!;
+		expect(manager).toBe(ctx.cachedAccountManagerRef.current);
+		expect(manager.getCurrentAccount()?.index).toBe(1);
 	});
 	it("drops a queued cache reload once the runtime is disposed", async () => {
 		const { ctx, seeded, paused, resume, spy } = await seedTwoAccountCache();

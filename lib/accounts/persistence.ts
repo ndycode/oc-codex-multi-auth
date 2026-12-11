@@ -75,16 +75,29 @@ export class AccountPersistence {
 
 	/**
 	 * A manual enable outranks an automatic disable this process queued but has
-	 * not saved yet. Call it under the storage lease, after the enable persists,
-	 * so no later save of this pool can re-apply the disable.
+	 * not saved yet, and live managers adopt it like a delivered disable. Call it
+	 * under the storage lease, after the enable persists, so no later save of
+	 * this pool can re-apply the disable.
 	 */
-	static cancelPendingDisable(record: AccountMetadataV3): void {
+	static applyManualEnable(record: AccountMetadataV3): void {
 		const path = getStoragePath();
 		const identity = getWorkspaceIdentityKey(record);
 		for (const ref of AccountPersistence.all) {
 			const peer = ref.deref();
-			if (!peer) AccountPersistence.all.delete(ref);
-			else if (peer.pool.path === path) peer.pendingDisabledAccounts.delete(identity);
+			if (!peer) {
+				AccountPersistence.all.delete(ref);
+				continue;
+			}
+			if (peer.pool.path !== path) continue;
+			peer.pendingDisabledAccounts.delete(identity);
+			if (!AccountPersistence.live.has(peer.self)) continue;
+			for (const account of peer.state.accounts) {
+				if (getWorkspaceIdentityKey(account) !== identity) continue;
+				account.enabled = record.enabled;
+				account.accountNote = record.accountNote;
+				account.coolingDownUntil = record.coolingDownUntil;
+				account.cooldownReason = record.cooldownReason;
+			}
 		}
 	}
 

@@ -2068,6 +2068,9 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 				try {
 					await previous.flushPendingSave();
 				} catch (error) {
+					// Retired saves use the volatile merge, so a retry still lands
+					// queued disables without restoring stale metadata.
+					previous.saveToDiskDebounced();
 					logWarn(
 						`Failed to flush pending save while reloading account manager: ${error instanceof Error ? error.message : String(error)}`,
 					);
@@ -5981,7 +5984,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 													}
 												}
 												await persist(current);
-												if (enabled) AccountManager.cancelPendingDisable(currentTarget);
+												if (enabled) AccountManager.applyManualEnable(currentTarget);
 											});
 											invalidateAccountManagerCache();
 											console.log(

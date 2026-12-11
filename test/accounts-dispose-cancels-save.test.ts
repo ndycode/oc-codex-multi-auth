@@ -211,7 +211,9 @@ describe("AccountManager.disposeShutdownHandler", () => {
 
 	it("lets a manual enable cancel a disable a retired manager still has queued", async () => {
 		const manager = new AccountManager(undefined, storageOf(ON_DISK_ACCOUNTS));
-		managers.push(manager);
+		const peer = new AccountManager(undefined, storageOf(ON_DISK_ACCOUNTS));
+		managers.push(manager, peer);
+		expect(peer.disableAccountsWithSameRefreshToken(peer.getAccountAt(0)!)).toBe(1);
 		expect(manager.disableAccountsWithSameRefreshToken(manager.getAccountAt(0)!)).toBe(1);
 		expect(manager.disableAccountsWithSameRefreshToken(manager.getAccountAt(1)!)).toBe(1);
 		manager.saveToDiskDebounced(60_000);
@@ -219,12 +221,14 @@ describe("AccountManager.disposeShutdownHandler", () => {
 		const stored = await readStored();
 		stored.accounts[0]!.accountNote = "Enabled by hand";
 		await saveAccounts(stored);
-		AccountManager.cancelPendingDisable(stored.accounts[0]!);
+		AccountManager.applyManualEnable(stored.accounts[0]!);
 		await manager.flushPendingSave();
 		const persisted = await readStored();
 		expect(persisted.accounts[0]?.enabled).not.toBe(false);
 		expect(persisted.accounts[0]?.accountNote).toBe("Enabled by hand");
 		expect(persisted.accounts[1]?.enabled).toBe(false);
+		expect(peer.getAccountAt(0)?.enabled).not.toBe(false);
+		expect(peer.getAccountAt(0)?.accountNote).toBe("Enabled by hand");
 	});
 
 	it.each([

@@ -41,9 +41,37 @@ export function createCodexAccountSwitcher(ctx: ToolContext, enqueue = createAcc
 		// itself write repairs). Let it settle before taking the storage lease.
 		selection?.signal.throwIfAborted();
 		if (!isCurrent()) return { kind: "changed" as const };
-		if (!ctx.cachedAccountManagerRef.current) {
-			await ctx.accountManagerPromiseRef.current?.catch(() => undefined);
+		for (let load = ctx.accountManagerPromiseRef.current; load && !ctx.cachedAccountManagerRef.current;
+			load = ctx.accountManagerPromiseRef.current) {
+			await load.catch(() => undefined);
+			if (ctx.accountManagerPromiseRef.current === load) break;
 		}
+		if (ctx.cachedAccountManagerRef.current || ctx.accountManagerPromiseRef.current) {
+			return publish(index, selection, isCurrent);
+		}
+		// Cold cache: hold the shared load slot so a bootstrap starting now
+		// waits for this switch's manager instead of loading the old selection.
+		let settle!: (manager: AccountManager | Promise<AccountManager>) => void;
+		const reserved = new Promise<AccountManager>((resolve) => { settle = resolve; });
+		ctx.accountManagerPromiseRef.current = reserved;
+		let installed: AccountManager | undefined;
+		try {
+			const result = await publish(index, selection, isCurrent);
+			if (result.kind === "ok" || result.kind === "saved-disabled") installed = ctx.cachedAccountManagerRef.current ?? undefined;
+			return result;
+		} finally {
+			if (installed) {
+				settle(installed);
+			} else {
+				const load = AccountManager.loadFromDisk();
+				settle(load);
+				void load.catch(() => {
+					if (ctx.accountManagerPromiseRef.current === reserved) ctx.accountManagerPromiseRef.current = null;
+				});
+			}
+		}
+	}
+	async function publish(index: number, selection: Selection | undefined, isCurrent: () => boolean) {
 		const outcome = await withAccountStorageTransaction<SwitchOutcome>(async (current, persist) => {
 			selection?.signal.throwIfAborted();
 			if (!isCurrent()) return { kind: "changed" };
