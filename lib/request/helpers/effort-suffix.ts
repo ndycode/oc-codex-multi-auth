@@ -15,12 +15,13 @@ export const EFFORT_SUFFIXES = [
 	"xhigh",
 	"max",
 	"ultra",
+	"persistent",
 ] as const;
 
 export type EffortSuffix = (typeof EFFORT_SUFFIXES)[number];
 
 const EFFORT_SUFFIX_PATTERN =
-	/(?:-(none|minimal|low|medium|high|xhigh|ultra)|(?<!codex)-(max))$/i;
+	/(?:-(none|minimal|low|medium|high|xhigh|ultra|persistent)|(?<!codex)-(max))$/i;
 
 /**
  * Extract the reasoning-effort suffix from a model id, if present.

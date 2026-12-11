@@ -173,9 +173,9 @@ A `--config-path` naming a `.migrated-to-keychain.<ts>` file is refused for the 
 | --- | --- |
 | (default) / `--plugin-only` | Register plugin/TUI entries without changing `provider.openai` |
 | `--v2` | Register for OpenCode V2 (`plugins` entry only; plugin-only, includes automatic quota UI) |
-| `--modern` | Compact modern catalog: 14 base OAuth models + variant presets |
-| `--full` | Compact bases plus 77 explicit selector entries |
-| `--legacy` | Explicit-only catalog: 77 preset model entries |
+| `--modern` | Compact modern catalog: 15 base OAuth models + variant presets |
+| `--full` | Compact bases plus 84 explicit selector entries |
+| `--legacy` | Explicit-only catalog: 84 preset model entries |
 | `--dry-run` | Show changed paths without values or writes |
 | `--no-cache-clear` | Skip clearing the OpenCode plugin cache |
 | `--version` | Print the installed package version |

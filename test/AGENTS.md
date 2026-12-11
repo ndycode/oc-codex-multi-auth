@@ -47,7 +47,7 @@ Naming: a suite is named after what it covers — `lib/storage/keychain.ts` →
 | V2 adapter | `opencode-v2*.test.ts` | provider reroute, aisdk hooks, status RPC, TUI slots |
 | Recovery | `recovery*.test.ts` | session recovery and auto-resume |
 | Config | `config*.test.ts`, `schemas*.test.ts`, `plugin-config.test.ts` | env overrides, stat-gate, hot reload |
-| Docs drift | `doc-parity.test.ts` | docs/config/tool-registry/link/version parity — fix docs, not this test |
+| Docs drift | `doc-parity.test.ts` | docs/config/tool-registry/link/version parity — fix docs, not this test. The catalog-count and package-version checks skip `docs/releases/`: each release note records its own release, and its compare links carry real tags |
 
 ## CONVENTIONS
 

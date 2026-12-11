@@ -243,6 +243,7 @@ export type ModelFamily =
 	| "gpt-6.1-terra"
 	| "gpt-6.2-astra"
 	| "gpt-6.2-sol"
+	| "gpt-6.3-astra"
 	| "gpt-6-sol"
 	| "gpt-6-luna"
 	| "gpt-daybreak-blue"
@@ -270,6 +271,7 @@ export const MODEL_FAMILIES: readonly ModelFamily[] = [
 	"gpt-6.1-terra",
 	"gpt-6.2-astra",
 	"gpt-6.2-sol",
+	"gpt-6.3-astra",
 	"gpt-6-sol",
 	"gpt-6-luna",
 	"gpt-daybreak-blue",
@@ -301,6 +303,7 @@ const PROMPT_FILES: Record<ModelFamily, string> = {
 	"gpt-6.1-terra": "gpt_5_2_prompt.md",
 	"gpt-6.2-astra": "gpt_5_2_prompt.md",
 	"gpt-6.2-sol": "gpt_5_2_prompt.md",
+	"gpt-6.3-astra": "gpt_5_2_prompt.md",
 	"gpt-6-sol": "gpt_5_2_prompt.md",
 	"gpt-6-luna": "gpt_5_2_prompt.md",
 	"gpt-daybreak-blue": "gpt_5_2_prompt.md",
@@ -331,6 +334,7 @@ const CACHE_FILES: Record<ModelFamily, string> = {
 	"gpt-6.1-terra": "gpt-6.1-terra-instructions.md",
 	"gpt-6.2-astra": "gpt-6.2-astra-instructions.md",
 	"gpt-6.2-sol": "gpt-6.2-sol-instructions.md",
+	"gpt-6.3-astra": "gpt-6.3-astra-instructions.md",
 	"gpt-6-sol": "gpt-6-sol-instructions.md",
 	"gpt-6-luna": "gpt-6-luna-instructions.md",
 	"gpt-daybreak-blue": "gpt-daybreak-blue-instructions.md",
@@ -387,6 +391,9 @@ const CATALOG_SLUGS: ReadonlySet<string> = new Set([
 	"gpt-6.1-terra",
 	"gpt-6.2-astra",
 	"gpt-6.2-sol",
+	// Not in any catalog release yet, so lookups miss and fall back to the
+	// prompt file until OpenAI ships the entry.
+	"gpt-6.3-astra",
 ]);
 
 const CATALOG_PATH = "codex-rs/models-manager/models.json";
@@ -593,6 +600,11 @@ export function getModelFamily(normalizedModel: string): ModelFamily {
 	// `gpt-5.6-cyber` for the Sol family and serve it Sol's instructions.
 	if (/\bgpt(?:-| )5\.6(?:-| )cyber(?:\b|[- ])/i.test(normalizedModel)) {
 		return "gpt-5.6-cyber";
+	}
+	// GPT-6.3 Astra must precede the bare `gpt-6` branch, which would
+	// otherwise claim it for GPT-6 Astra.
+	if (/\bgpt(?:-| )6\.3(?:-| )astra(?:\b|[- ])/i.test(normalizedModel)) {
+		return "gpt-6.3-astra";
 	}
 	// GPT-6.2 must precede GPT-6.1 and the bare `gpt-6` branch.
 	if (/\bgpt(?:-| )6\.2(?:-| )astra(?:\b|[- ])/i.test(normalizedModel)) {
