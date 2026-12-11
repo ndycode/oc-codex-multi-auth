@@ -47,6 +47,7 @@ function buildCtx(): ToolContext {
 		supportsInteractiveMenus: () => false,
 		formatCommandAccountLabel,
 		cachedAccountManagerRef: { current: null },
+		reloadAccountManagerAfterWrite: vi.fn(async () => {}),
 		accountManagerPromiseRef: { current: null },
 	};
 	return ctx as unknown as ToolContext;

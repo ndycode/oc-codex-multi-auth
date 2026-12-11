@@ -95,6 +95,8 @@ export interface ToolContext {
 	cachedAccountManagerRef: MutableRef<AccountManager | null>;
 	accountManagerPromiseRef: MutableRef<Promise<AccountManager> | null>;
 	reloadCachedAccountManager: () => Promise<void>;
+	/** Reload after a tool's own account write, in order with account switches. */
+	reloadAccountManagerAfterWrite: () => Promise<void>;
 
 	// --- Read-only plugin-closure state -------------------------------------
 	runtimeMetrics: RuntimeMetrics;

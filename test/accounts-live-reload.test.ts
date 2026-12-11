@@ -151,6 +151,51 @@ describe("accounts live reload", () => {
 		await expect(captured.context!.accountManagerPromiseRef.current).resolves.toBe(manager);
 		expect(JSON.parse(await fs.readFile(path, "utf8")).activeIndex).toBe(1);
 	});
+	async function seedTwoAccountCache() {
+		const pool = storage(true);
+		pool.accounts.push({ ...pool.accounts[0]!, accountId: "FAKE_SECOND", refreshToken: "FAKE_SECOND_REFRESH" });
+		await saveAccounts(pool);
+		const ctx = captured.context!;
+		const seeded = await AccountManager.loadFromDisk();
+		ctx.cachedAccountManagerRef.current = seeded;
+		ctx.accountManagerPromiseRef.current = Promise.resolve(seeded);
+		const paused = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const load = AccountManager.loadFromDisk;
+		const spy = vi.spyOn(AccountManager, "loadFromDisk").mockImplementationOnce(async () => {
+			const loaded = await load();
+			paused.resolve();
+			await resume.promise;
+			return loaded;
+		});
+		return { ctx, seeded, paused, resume, spy };
+	}
+	it("installs a metadata reload and a switch in queue order", async () => {
+		vi.useRealTimers();
+		const { ctx, paused, resume } = await seedTwoAccountCache();
+		const switched = captured.switchAccount!(2, { signal: new AbortController().signal });
+		await paused.promise;
+		const reload = ctx.reloadAccountManagerAfterWrite();
+		// An unordered reload would install during this window, mid-switch.
+		await Promise.race([reload, new Promise((resolve) => setTimeout(resolve, 200))]);
+		resume.resolve();
+		await expect(switched).resolves.toMatchObject({ kind: "ok" });
+		await reload;
+		const manager = ctx.cachedAccountManagerRef.current;
+		expect(manager?.getCurrentAccount()?.index).toBe(1);
+		await expect(ctx.accountManagerPromiseRef.current).resolves.toBe(manager);
+	});
+	it("drops a queued cache reload once the runtime is disposed", async () => {
+		const { ctx, seeded, paused, resume, spy } = await seedTwoAccountCache();
+		const first = ctx.reloadCachedAccountManager();
+		await paused.promise;
+		const queued = ctx.reloadCachedAccountManager();
+		const disposed = plugin.event?.({ event: { type: "server.instance.disposed", properties: { directory } } });
+		resume.resolve();
+		await Promise.all([first, queued, disposed]);
+		expect(spy).toHaveBeenCalledOnce();
+		expect(ctx.cachedAccountManagerRef.current).toBe(seeded);
+	});
 	it.each([
 		{ operation: "switch", changePath: true },
 		{ operation: "switch", changePath: false },

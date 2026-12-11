@@ -5,7 +5,6 @@
 
 import { tool, type ToolDefinition } from "@opencode-ai/plugin/tool";
 import { loadAccounts, withAccountStorageTransaction } from "../storage.js";
-import { AccountManager } from "../accounts.js";
 import { logWarn } from "../logger.js";
 import { getWorkspaceIdentityKey } from "../storage/identity.js";
 import {
@@ -22,8 +21,6 @@ export function createCodexNoteTool(ctx: ToolContext): ToolDefinition {
 		supportsInteractiveMenus,
 		formatCommandAccountLabel,
 		resolveMaskEmail,
-		cachedAccountManagerRef,
-		accountManagerPromiseRef,
 	} = ctx;
 	const definition = tool({
 		description: "Set or clear an account note for reminders.",
@@ -126,11 +123,7 @@ export function createCodexNoteTool(ctx: ToolContext): ToolDefinition {
 				return "Note update failed to persist. Changes may be lost on restart.";
 			}
 
-			if (cachedAccountManagerRef.current) {
-				const reloadedManager = await AccountManager.loadFromDisk();
-				cachedAccountManagerRef.current = reloadedManager;
-				accountManagerPromiseRef.current = Promise.resolve(reloadedManager);
-			}
+			await ctx.reloadAccountManagerAfterWrite();
 
 			const accountLabel = formatCommandAccountLabel(persistedAccount, targetIndex, {
 				maskEmail,

@@ -434,6 +434,10 @@ export class AccountManager {
 		await this.persistence.flushPendingSave();
 	}
 
+	static cancelPendingDisable(record: AccountStorageV3["accounts"][number]): void {
+		AccountPersistence.cancelPendingDisable(record);
+	}
+
 	stagePendingDisables(accounts: readonly AccountStorageV3["accounts"][number][]): () => void {
 		return this.persistence.stagePendingDisables(accounts);
 	}

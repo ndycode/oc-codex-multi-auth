@@ -68,6 +68,7 @@ function buildCtx(maskEmail: boolean): ToolContext {
 		promptAccountIndexSelection: vi.fn(async () => null),
 		supportsInteractiveMenus: () => false,
 		cachedAccountManagerRef: { current: null },
+		reloadAccountManagerAfterWrite: vi.fn(async () => {}),
 		accountManagerPromiseRef: { current: null },
 	};
 	return ctx as unknown as ToolContext;

@@ -44,6 +44,9 @@ export class AccountPersistence {
 	// have no watcher). Deliver durable disables to already-loaded snapshots,
 	// including one still hydrating before publication, without retaining them.
 	private static readonly live = new Set<WeakRef<AccountPersistence>>();
+	// Every manager, retired ones included: a retired manager's queued save
+	// still carries its pending disables.
+	private static readonly all = new Set<WeakRef<AccountPersistence>>();
 	private readonly self = new WeakRef(this);
 	private readonly pool = captureStorageScope();
 	private saveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -64,8 +67,25 @@ export class AccountPersistence {
 		"rateLimitResetTimes" | "coolingDownUntil" | "quotaExhaustedUntil" | "quotaExhaustedStampAt">>;
 
 	constructor(private readonly state: AccountState) {
-		for (const ref of AccountPersistence.live) if (!ref.deref()) AccountPersistence.live.delete(ref);
-		AccountPersistence.live.add(this.self);
+		for (const refs of [AccountPersistence.live, AccountPersistence.all]) {
+			for (const ref of refs) if (!ref.deref()) refs.delete(ref);
+			refs.add(this.self);
+		}
+	}
+
+	/**
+	 * A manual enable outranks an automatic disable this process queued but has
+	 * not saved yet. Call it under the storage lease, after the enable persists,
+	 * so no later save of this pool can re-apply the disable.
+	 */
+	static cancelPendingDisable(record: AccountMetadataV3): void {
+		const path = getStoragePath();
+		const identity = getWorkspaceIdentityKey(record);
+		for (const ref of AccountPersistence.all) {
+			const peer = ref.deref();
+			if (!peer) AccountPersistence.all.delete(ref);
+			else if (peer.pool.path === path) peer.pendingDisabledAccounts.delete(identity);
+		}
 	}
 
 	private deliverDisables(records: readonly AccountMetadataV3[], pending: ReadonlyMap<string, PendingDisable>): void {

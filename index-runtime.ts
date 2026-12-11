@@ -1933,6 +1933,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 		};
 
 		let accountCacheGeneration = 0;
+		let runtimeDisposed = false;
 		const invalidateAccountManagerCache = (clearedSnapshots?: Readonly<AccountStorageV3["accounts"]>): void => {
 			accountCacheGeneration++;
 			// Retire before flushing: keep disk membership authoritative while
@@ -1997,12 +1998,15 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 		};
 
 		const enqueueAccountManagerUpdate = createAccountManagerUpdateQueue();
-		const reloadCachedAccountManager = (): Promise<void> => enqueueAccountManagerUpdate(async () => {
-			if (!cachedAccountManager) return;
-			const previous = cachedAccountManager;
+		// Capture the pool and generation when the update is queued: a disposal
+		// or pool change while it waits must make it a no-op.
+		const reloadCachedAccountManager = (): Promise<void> => {
 			const pool = captureStorageScope();
 			const generation = accountCacheGeneration;
-			const stillCurrent = () => pool.isCurrent() && generation === accountCacheGeneration && previous === cachedAccountManager;
+			return enqueueAccountManagerUpdate(async () => {
+			if (!cachedAccountManager || runtimeDisposed) return;
+			const previous = cachedAccountManager;
+			const stillCurrent = () => !runtimeDisposed && pool.isCurrent() && generation === accountCacheGeneration && previous === cachedAccountManager;
 			// Flush the outgoing manager's pending debounced save BEFORE reading
 			// fresh disk state. Otherwise a queued save from `previous` can fire
 			// after this reload and silently overwrite the single-use refresh
@@ -2043,7 +2047,52 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 					`Failed to reload account manager: ${error instanceof Error ? error.message : String(error)}`,
 				);
 			}
-		});
+			});
+		};
+
+		/**
+		 * Installs a fresh manager after a tool rewrote account records. It runs
+		 * in the switch queue so installs land in commit order. The old manager
+		 * retires before its flush, so a queued save cannot write its stale copy
+		 * of the edited records back.
+		 */
+		const reloadAccountManagerAfterWrite = (): Promise<void> => {
+			const pool = captureStorageScope();
+			const generation = accountCacheGeneration;
+			return enqueueAccountManagerUpdate(async () => {
+				const previous = cachedAccountManager;
+				const stillCurrent = () => !runtimeDisposed && pool.isCurrent() &&
+					generation === accountCacheGeneration && previous === cachedAccountManager;
+				if (!previous || !stillCurrent()) return;
+				previous.disposeShutdownHandler();
+				try {
+					await previous.flushPendingSave();
+				} catch (error) {
+					logWarn(
+						`Failed to flush pending save while reloading account manager: ${error instanceof Error ? error.message : String(error)}`,
+					);
+				}
+				try {
+					const reloaded = await AccountManager.loadFromDisk();
+					if (!stillCurrent()) {
+						reloaded.disposeShutdownHandler();
+						return;
+					}
+					cachedAccountManager = reloaded;
+					accountManagerPromise = Promise.resolve(reloaded);
+				} catch (error) {
+					// The write is durable. Drop the retired manager so the next
+					// request loads it instead of serving the old copy.
+					if (stillCurrent()) {
+						cachedAccountManager = null;
+						accountManagerPromise = null;
+					}
+					logWarn(
+						`Failed to reload account manager after an account write: ${error instanceof Error ? error.message : String(error)}`,
+					);
+				}
+			});
+		};
 
 		/**
 		 * Refills the cache after the fetch path refused an empty reload.
@@ -2051,12 +2100,15 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 		 * the cached incumbent, which is exactly what is missing - so the
 		 * incumbent the refusing request kept serving is passed in instead.
 		 */
-		const repopulateAccountManagerCache = async (incumbent: AccountManager): Promise<void> => {
+		const repopulateAccountManagerCache = (incumbent: AccountManager): Promise<void> => {
 			const pool = captureStorageScope();
 			const generation = accountCacheGeneration;
+			// Queued so a switch and this refill install in order.
+			return enqueueAccountManagerUpdate(async () => {
+			if (runtimeDisposed) return;
 			try {
 				const reloaded = await AccountManager.loadFromDisk();
-				if (!pool.isCurrent() || generation !== accountCacheGeneration || cachedAccountManager) {
+				if (runtimeDisposed || !pool.isCurrent() || generation !== accountCacheGeneration || cachedAccountManager) {
 					// Another actor repopulated first; the late load is stale and
 					// retires for the same reason the fetch path retires it.
 					if (cachedAccountManager !== reloaded) reloaded.disposeShutdownHandler();
@@ -2075,6 +2127,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 					`Failed to reload account manager: ${error instanceof Error ? error.message : String(error)}`,
 				);
 			}
+			});
 		};
 
 		let watchedAccountsPath: string | undefined;
@@ -2351,7 +2404,6 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 			onCredentialsPersisted: invalidateAccountManagerCache,
 		});
 
-		let runtimeDisposed = false;
 		/**
 		 * Shared teardown for the `server.instance.disposed` event and the
 		 * public `dispose` hook returned below. Idempotent so a host that
@@ -2457,6 +2509,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 				},
 			},
 			reloadCachedAccountManager,
+			reloadAccountManagerAfterWrite,
 			runtimeMetrics,
 			beginnerSafeModeRef: {
 				get current() {
@@ -5928,6 +5981,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 													}
 												}
 												await persist(current);
+												if (enabled) AccountManager.cancelPendingDisable(currentTarget);
 											});
 											invalidateAccountManagerCache();
 											console.log(
