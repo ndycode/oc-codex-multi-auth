@@ -1321,11 +1321,10 @@ export async function transformRequestBody(
 	body.model = normalizedModel;
 	// Fast-session tuning floors the effort and trims input, which would undo a
 	// persistent turn, so a persistent request is never fast-session tuned.
-	const requestsPersistentEffort = isPersistentReasoningEffort(
-		body.reasoning?.effort ??
-			body.providerOptions?.openai?.reasoningEffort ??
-			modelConfig.reasoningEffort,
-	);
+	// Decide from the resolved effort, the same one that goes on the wire, so
+	// an empty body effort can't hide a configured persistent one.
+	const reasoningConfig = resolveReasoningConfig(lookupModel, modelConfig, body);
+	const requestsPersistentEffort = isPersistentReasoningEffort(reasoningConfig.effort);
 	const shouldApplyFastSessionTuning =
 		fastSession &&
 		!requestsPersistentEffort &&
@@ -1432,12 +1431,8 @@ export async function transformRequestBody(
 		}
 	}
 
-	// Configure reasoning (prefer existing body/provider options, then config defaults)
-	const reasoningConfig = resolveReasoningConfig(
-		lookupModel,
-		modelConfig,
-		body,
-	);
+	// Configure reasoning (prefer existing body/provider options, then config
+	// defaults), resolved above before the fast-session decision.
 	body.reasoning = {
 		...body.reasoning,
 		...reasoningConfig,

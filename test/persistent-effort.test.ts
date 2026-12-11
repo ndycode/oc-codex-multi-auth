@@ -112,6 +112,24 @@ describe("persistent reasoning effort", () => {
 		const persistent = await run("persistent");
 		expect(persistent.reasoning?.effort).toBe("disabled");
 		expect(userTurns(persistent)).toBe(input.length);
+
+		// An empty body effort falls through to the configured persistent one,
+		// and the fast-session decision has to see that too.
+		const configured = await transformRequestBody(
+			{
+				model: ASTRA_63,
+				input: structuredClone(input),
+				reasoning: { effort: "" as "disabled" },
+			},
+			"You are Codex.",
+			{ global: { reasoningEffort: "persistent" }, models: {} },
+			true,
+			true,
+			"always",
+			1,
+		);
+		expect(configured.reasoning?.effort).toBe("disabled");
+		expect(userTurns(configured)).toBe(input.length);
 	});
 
 	it.each(["native", "legacy"] as const)(

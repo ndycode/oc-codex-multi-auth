@@ -1418,7 +1418,11 @@ export async function handleErrorResponse(
 export async function handleSuccessResponse(
     response: Response,
     isStreaming: boolean,
-    options?: { streamStallTimeoutMs?: number; maxStreamDurationMs?: number },
+    options?: {
+        streamStallTimeoutMs?: number;
+        maxStreamDurationMs?: number;
+        signal?: AbortSignal | null;
+    },
 ): Promise<Response> {
     // Check for deprecation headers (RFC 8594)
     const deprecation = response.headers.get("Deprecation");

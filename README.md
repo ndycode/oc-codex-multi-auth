@@ -156,7 +156,7 @@ Unknown backend-style model IDs are sent unchanged after removing the provider p
 | --- | --- |
 | `gpt-6.1-sol` | current workhorse and catalog default |
 | `gpt-6.1-terra` | distinct model with low, medium, high, xhigh, max, and ultra efforts; default low |
-| `gpt-6.3-astra` | GPT-6.3 frontier model; same efforts as 6.2 Astra plus `persistent`. Not yet served to ChatGPT accounts, so requests fall back to `gpt-6.2-astra` until OpenAI enables it |
+| `gpt-6.3-astra` | GPT-6.3 frontier model; same efforts as 6.2 Astra plus `persistent`. Not yet served to ChatGPT accounts, so requests fall back to `gpt-6.2-astra` until OpenAI enables it. A `persistent` request does not fall back; it returns the unsupported-model error |
 | `gpt-6.2-astra` | GPT-6.2 frontier model; low through max plus the client-side ultra tier |
 | `gpt-6.2-sol` | GPT-6.2 everyday-work model; low through max plus the client-side ultra tier |
 | `gpt-6-astra` | frontier model |

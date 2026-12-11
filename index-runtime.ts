@@ -4667,6 +4667,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 							{ streamStallTimeoutMs, maxStreamDurationMs },
 						);
 						successResponse = await handleSuccessResponse(response, isStreaming, {
+							signal: abortSignal,
 							streamStallTimeoutMs: streamLimits.streamStallTimeoutMs,
 							maxStreamDurationMs: Math.max(
 								1_000,
@@ -4674,6 +4675,15 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 							),
 						});
 					} catch (streamError) {
+						// The caller cancelled: give the token back and stop. That is
+						// not an account failure and must not rotate.
+						if (
+							abortSignal?.aborted ||
+							(streamError instanceof Error && streamError.name === "AbortError")
+						) {
+							accountManager.refundToken(account, modelFamily, model);
+							throw streamError;
+						}
 						// A stream stall or SSE-parse failure happened AFTER a token was
 						// consumed (line ~token-consume above). Without this catch the
 						// exception escaped both loops, leaking the consumed token and

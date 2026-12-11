@@ -68,7 +68,7 @@ either way. Per-model options override global options — see
 | --- | --- |
 | `gpt-6.1-sol` | low, medium, high, xhigh, max, ultra |
 | `gpt-6.1-terra` | low, medium, high, xhigh, max, ultra (shipped templates default to `low`) |
-| `gpt-6.3-astra` | low, medium, high, xhigh, max, ultra, persistent (no published 6.3 specs yet, so it reuses 6.2 Astra's efforts and 272K context; ChatGPT accounts can't use it yet and fall back to `gpt-6.2-astra`) |
+| `gpt-6.3-astra` | low, medium, high, xhigh, max, ultra, persistent (no published 6.3 specs yet, so it reuses 6.2 Astra's efforts and 272K context; ChatGPT accounts can't use it yet and fall back to `gpt-6.2-astra`, except `persistent` requests, which return the unsupported-model error) |
 | `gpt-6.2-astra` | low, medium, high, xhigh, max, ultra (272K default Codex context; ultra resolves to the Codex catalog's xhigh wire effort) |
 | `gpt-6.2-sol` | low, medium, high, xhigh, max, ultra (500K default Codex context; ultra resolves to the Codex catalog's xhigh wire effort) |
 | `gpt-6-astra` | low, medium, high, xhigh, max, ultra |
@@ -107,8 +107,8 @@ it; `minimal` floors to `low` on Codex and on the GPT-5.6 / GPT-6 tiers.
 | `high` | deep reasoning (default for `gpt-5-codex` and xhigh-capable general families) |
 | `xhigh` | max depth for complex tasks (default for `gpt-5.3-codex`/`gpt-5.2-codex`) |
 | `max` | GPT-5.6 / GPT-6 / Daybreak ceiling tier |
-| `ultra` | Codex client-side orchestration tier; sent as `xhigh` on GPT-6.2 Astra/Sol, GPT-6 Astra, GPT-6.1 Sol, and GPT-6.1 Terra and `max` elsewhere — this plugin does not spawn subagents |
-| `persistent` | Codex's long-running mode, offered on `gpt-6.3-astra`. Sent as `reasoning.effort: "disabled"`, the Responses API name Codex uses. Never swapped for another effort: fast-session tuning skips it, model fallback won't degrade it onto a model without it, non-streaming calls get at least a 5-minute stall timeout and a 24-hour total limit instead of 45s and 5 minutes, and a backend rejection comes back as a clear 400 without rotating accounts. The plugin does not add Codex's persistent-mode instructions or deadline reminders. Not served to ChatGPT accounts or the public API as of 2026-12-12 |
+| `ultra` | Codex client-side orchestration tier; sent as `xhigh` on GPT-6.3 Astra, GPT-6.2 Astra/Sol, GPT-6 Astra, GPT-6.1 Sol, and GPT-6.1 Terra and `max` elsewhere — this plugin does not spawn subagents |
+| `persistent` | Codex's long-running mode, offered on `gpt-6.3-astra`. Sent as `reasoning.effort: "disabled"`, the Responses API name Codex uses. Never swapped for another effort: fast-session tuning skips it, model fallback won't degrade it onto a model without it, non-streaming calls get at least a 5-minute stall timeout and a 24-hour total limit instead of 45s and 5 minutes (cancelling still stops them at once), and a backend rejection comes back as a clear 400 without rotating accounts. The plugin does not add Codex's persistent-mode instructions or deadline reminders. Not served to ChatGPT accounts or the public API as of 2026-12-12 |
 
 ### Reasoning summary / text verbosity / include / store
 
@@ -305,8 +305,8 @@ CLI, run it from inside a real project to reach that project's pool, or pass
 | `emptyResponseMaxRetries` | `CODEX_AUTH_EMPTY_RESPONSE_MAX_RETRIES` | integer | `2` | int ≥0 | retries after an empty SSE/response body |
 | `emptyResponseRetryDelayMs` | `CODEX_AUTH_EMPTY_RESPONSE_RETRY_DELAY_MS` | number (ms) | `1000` | 0–86400000 | delay between empty-response retries |
 | `fetchTimeoutMs` | `CODEX_AUTH_FETCH_TIMEOUT_MS` | number (ms) | `60000` | 1000–86400000 | upstream fetch timeout |
-| `streamStallTimeoutMs` | `CODEX_AUTH_STREAM_STALL_TIMEOUT_MS` | number (ms) | `45000` | 1000–86400000 | abort after this long without an SSE chunk; persistent-effort turns use at least `300000` |
-| `maxStreamDurationMs` | `CODEX_AUTH_MAX_STREAM_DURATION_MS` | number (ms) | `300000` | 1000–86400000 | total post-headers deadline for SSE conversion; a drip inside the stall gap cannot extend it; persistent-effort turns use at least `86400000` |
+| `streamStallTimeoutMs` | `CODEX_AUTH_STREAM_STALL_TIMEOUT_MS` | number (ms) | `45000` | 1000–86400000 | non-streaming calls only: abort after this long without an SSE chunk; persistent-effort turns use at least `300000`. Streaming responses aren't held to it, except Daybreak's first-event check |
+| `maxStreamDurationMs` | `CODEX_AUTH_MAX_STREAM_DURATION_MS` | number (ms) | `300000` | 1000–86400000 | non-streaming calls only: total post-headers deadline for SSE conversion; a drip inside the stall gap cannot extend it; persistent-effort turns use at least `86400000`. Streaming responses aren't held to it, except Daybreak's first-event check |
 | `tokenRefreshSkewMs` | `CODEX_AUTH_TOKEN_REFRESH_SKEW_MS` | number (ms) | `60000` | 0–86400000 | refresh OAuth tokens this many ms before expiry |
 
 #### Recovery & unsupported models
@@ -547,7 +547,7 @@ Default chains (each row is the tail of the general order
 `gpt-6.3-astra > gpt-6.2-astra > gpt-6.2-sol > gpt-6.1-sol > gpt-6-sol > gpt-5.6-sol > gpt-5.6-terra > gpt-5.5 >
 gpt-6-luna > gpt-5.6-luna` after its own model):
 
-- `gpt-6.3-astra → gpt-6.2-astra → gpt-6.2-sol → gpt-6.1-sol → gpt-6-sol → gpt-5.6-sol → gpt-5.6-terra → gpt-5.5 → gpt-6-luna → gpt-5.6-luna` (ChatGPT accounts currently get HTTP 400 `model_not_in_accessible_catalog` for 6.3 Astra, so this lands on `gpt-6.2-astra`)
+- `gpt-6.3-astra → gpt-6.2-astra → gpt-6.2-sol → gpt-6.1-sol → gpt-6-sol → gpt-5.6-sol → gpt-5.6-terra → gpt-5.5 → gpt-6-luna → gpt-5.6-luna` (ChatGPT accounts currently get HTTP 400 `model_not_in_accessible_catalog` for 6.3 Astra, so this lands on `gpt-6.2-astra`. A `persistent` request stops at the unsupported-model error instead, since no other model offers persistent)
 - `gpt-6.2-astra → gpt-6.2-sol → gpt-6.1-sol → gpt-6-sol → gpt-5.6-sol → gpt-5.6-terra → gpt-5.5 → gpt-6-luna → gpt-5.6-luna`
 - `gpt-6.2-sol → gpt-6.1-sol → gpt-6-sol → gpt-5.6-sol → gpt-5.6-terra → gpt-5.5 → gpt-6-luna → gpt-5.6-luna`
 - `gpt-6-astra → gpt-6.1-sol → gpt-6-sol → gpt-5.6-sol → gpt-5.6-terra → gpt-5.5 → gpt-6-luna → gpt-5.6-luna`

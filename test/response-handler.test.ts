@@ -25,6 +25,39 @@ describe('Response Handler Module', () => {
 	});
 
 	describe('convertSseToJson', () => {
+		it('stops reading and cancels the body when the caller aborts', async () => {
+			let cancelled = false;
+			const body = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(new TextEncoder().encode('data: {"type":"response.started"}\n'));
+				},
+				cancel() {
+					cancelled = true;
+				},
+			});
+			const controller = new AbortController();
+			const pending = convertSseToJson(new Response(body), new Headers(), {
+				// Long limits, as a persistent turn gets: only the abort can end it.
+				streamStallTimeoutMs: 300_000,
+				maxStreamDurationMs: 86_400_000,
+				signal: controller.signal,
+			});
+			controller.abort();
+			await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+			await Promise.resolve();
+			expect(cancelled).toBe(true);
+		});
+
+		it('rejects at once for a signal that is already aborted', async () => {
+			const controller = new AbortController();
+			controller.abort(new Error('user cancelled'));
+			await expect(
+				convertSseToJson(new Response(new ReadableStream()), new Headers(), {
+					signal: controller.signal,
+				}),
+			).rejects.toMatchObject({ name: 'AbortError', message: 'user cancelled' });
+		});
+
 		it('should throw error if response has no body', async () => {
 			const response = new Response(null);
 			const headers = new Headers();

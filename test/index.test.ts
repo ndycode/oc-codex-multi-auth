@@ -6495,6 +6495,28 @@ describe("OpenAIOAuthPlugin fetch handler", () => {
 		},
 	);
 
+	it("stops without rotating when the caller cancels during body conversion", async () => {
+		const fetchHelpers = await import("../lib/request/fetch-helpers.js");
+		mockStorage.accounts = [
+			{ refreshToken: "r1", email: "one@example.com", accountId: "acc-1" },
+			{ refreshToken: "r2", email: "two@example.com", accountId: "acc-2" },
+		];
+		const abortError = Object.assign(new Error("user cancelled"), { name: "AbortError" });
+		vi.mocked(fetchHelpers.handleSuccessResponse).mockRejectedValueOnce(abortError);
+		globalThis.fetch = vi
+			.fn()
+			.mockResolvedValue(new Response(JSON.stringify({ content: "ok" }), { status: 200 }));
+
+		const { sdk } = await setupPlugin();
+		await expect(
+			sdk.fetch!("https://api.openai.com/v1/chat", {
+				method: "POST",
+				body: JSON.stringify({ model: "gpt-6.3-astra", reasoning: { effort: "persistent" } }),
+			}),
+		).rejects.toMatchObject({ name: "AbortError" });
+		expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+	});
+
 	it("surfaces fallback routing visibility through json ops tools", async () => {
 		const configModule = await import("../lib/config.js");
 		const fetchHelpers = await import("../lib/request/fetch-helpers.js");
