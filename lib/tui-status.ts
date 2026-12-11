@@ -35,7 +35,8 @@ export type ReasoningVariant =
 	| "high"
 	| "xhigh"
 	| "max"
-	| "ultra";
+	| "ultra"
+	| "persistent";
 
 export type CompactQuotaLimit = {
 	label: string;
@@ -82,6 +83,7 @@ export type PromptStatusConfig = Pick<
 >;
 
 const variantSuffixes: ReasoningVariant[] = [
+	"persistent",
 	"ultra",
 	"max",
 	"xhigh",

@@ -20,8 +20,14 @@ import {
 	GPT_61_TERRA_MODEL_ID,
 	GPT_62_ASTRA_MODEL_ID,
 	GPT_62_SOL_MODEL_ID,
+	GPT_63_ASTRA_MODEL_ID,
 	getNormalizedModel,
 } from "./helpers/model-map.js";
+import {
+	PERSISTENT_WIRE_EFFORT,
+	isPersistentReasoningEffort,
+	modelSupportsPersistentEffort,
+} from "./helpers/persistent-effort.js";
 import {
 	EFFORT_SUFFIXES,
 	getEffortSuffix,
@@ -120,6 +126,12 @@ function normalizeModelUncached(model: string | undefined): string {
 	}
 	if (/\bgpt(?:-| )6\.1(?:\b|[- ])/.test(normalized)) {
 		return GPT_61_SOL_MODEL_ID;
+	}
+	// GPT-6.3 Astra must precede the bare GPT-6 branch, which would otherwise
+	// claim it for GPT-6 Astra. There is no GPT-6.3 Sol, so only the explicit
+	// Astra spelling matches here.
+	if (/\bgpt(?:-| )6\.3(?:-| )astra(?:\b|[- ])/.test(normalized)) {
+		return GPT_63_ASTRA_MODEL_ID;
 	}
 	// GPT-6.2 must precede GPT-6.1 and the bare GPT-6 branch.
 	if (/\bgpt(?:-| )6\.2(?:-| )astra(?:\b|[- ])/.test(normalized)) {
@@ -665,13 +677,15 @@ export function getReasoningConfig(
 	const isGpt61Terra = canonicalModelName === GPT_61_TERRA_MODEL_ID;
 	const isGpt62Astra = canonicalModelName === GPT_62_ASTRA_MODEL_ID;
 	const isGpt62Sol = canonicalModelName === GPT_62_SOL_MODEL_ID;
+	// No published GPT-6.3 effort list yet; it keeps GPT-6.2 Astra's envelope.
+	const isGpt63Astra = canonicalModelName === GPT_63_ASTRA_MODEL_ID;
 
 	/** Families whose whole effort range is low..max(+ultra) with no none/minimal. */
 	const isFullEffortFamily =
-		isGpt56 || isGpt6Astra || isGpt6Sol || isGpt6Luna || isGpt61Sol || isGpt61Terra || isGpt62Astra || isGpt62Sol || isDaybreak;
+		isGpt56 || isGpt6Astra || isGpt6Sol || isGpt6Luna || isGpt61Sol || isGpt61Terra || isGpt62Astra || isGpt62Sol || isGpt63Astra || isDaybreak;
 	const supportsMax = isFullEffortFamily;
 	const supportsUltra =
-		isGpt56Sol || isGpt56Terra || isGpt6Astra || isGpt6Sol || isGpt61Sol || isGpt61Terra || isGpt62Astra || isGpt62Sol || isDaybreak;
+		isGpt56Sol || isGpt56Terra || isGpt6Astra || isGpt6Sol || isGpt61Sol || isGpt61Terra || isGpt62Astra || isGpt62Sol || isGpt63Astra || isDaybreak;
 
 	// GPT-5.4 Mini is a first-class explicit model.
 	const isGpt54Mini = canonicalModelName === "gpt-5.4-mini";
@@ -793,6 +807,24 @@ export function getReasoningConfig(
 	const requestedEffort = sanitizeReasoningEffort(userConfig.reasoningEffort);
 	let effort = requestedEffort || defaultEffort;
 	const originalRequestedEffort = requestedEffort ?? defaultEffort;
+
+	// `persistent` is Codex's long-running effort. Codex keeps the name in its
+	// settings but sends the Responses API name, `disabled`
+	// (codex-rs/protocol/src/openai_models/reasoning_effort.rs
+	// `resolve_reasoning_effort`). It is never clamped to another effort: a
+	// persistent turn quietly run at `max` would look like it worked. A model
+	// or account that can't serve it gets the backend's error instead.
+	if (isPersistentReasoningEffort(effort)) {
+		if (!modelSupportsPersistentEffort(canonicalModelName)) {
+			logWarn(
+				`${canonicalModelName} is not known to offer persistent reasoning; sending it unchanged so the backend decides`,
+			);
+		}
+		return {
+			effort: PERSISTENT_WIRE_EFFORT,
+			summary: sanitizeReasoningSummary(userConfig.reasoningSummary),
+		};
+	}
 
 	if (isCodexMini) {
 		if (effort === "minimal" || effort === "low" || effort === "none") {
@@ -1287,8 +1319,16 @@ export async function transformRequestBody(
 
 	// Normalize model name for API call
 	body.model = normalizedModel;
+	// Fast-session tuning floors the effort and trims input, which would undo a
+	// persistent turn, so a persistent request is never fast-session tuned.
+	const requestsPersistentEffort = isPersistentReasoningEffort(
+		body.reasoning?.effort ??
+			body.providerOptions?.openai?.reasoningEffort ??
+			modelConfig.reasoningEffort,
+	);
 	const shouldApplyFastSessionTuning =
 		fastSession &&
+		!requestsPersistentEffort &&
 		(fastSessionStrategy === "always" ||
 			!isComplexFastSessionRequest(body, fastSessionMaxInputItems));
 	const latestUserText = getLatestUserText(body.input);

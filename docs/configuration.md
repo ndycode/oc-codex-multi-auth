@@ -68,6 +68,7 @@ either way. Per-model options override global options — see
 | --- | --- |
 | `gpt-6.1-sol` | low, medium, high, xhigh, max, ultra |
 | `gpt-6.1-terra` | low, medium, high, xhigh, max, ultra (shipped templates default to `low`) |
+| `gpt-6.3-astra` | low, medium, high, xhigh, max, ultra, persistent (no published 6.3 specs yet, so it reuses 6.2 Astra's efforts and 272K context; ChatGPT accounts can't use it yet and fall back to `gpt-6.2-astra`) |
 | `gpt-6.2-astra` | low, medium, high, xhigh, max, ultra (272K default Codex context; ultra resolves to the Codex catalog's xhigh wire effort) |
 | `gpt-6.2-sol` | low, medium, high, xhigh, max, ultra (500K default Codex context; ultra resolves to the Codex catalog's xhigh wire effort) |
 | `gpt-6-astra` | low, medium, high, xhigh, max, ultra |
@@ -90,7 +91,7 @@ either way. Per-model options override global options — see
 
 Clamps the plugin applies before the wire, in both native and legacy mode:
 `ultra` is a client-side tier resolved the way Codex does it (the catalog's
-`multi_agent_reasoning_effort`, which is `xhigh` on `gpt-6.2-astra`,
+`multi_agent_reasoning_effort`, which is `xhigh` on `gpt-6.3-astra`, `gpt-6.2-astra`,
 `gpt-6.2-sol`, `gpt-6-astra`, `gpt-6.1-sol`, and `gpt-6.1-terra`; `max`
 everywhere else); `max` steps down
 to `xhigh` on families without it; `xhigh` steps down to
@@ -107,6 +108,7 @@ it; `minimal` floors to `low` on Codex and on the GPT-5.6 / GPT-6 tiers.
 | `xhigh` | max depth for complex tasks (default for `gpt-5.3-codex`/`gpt-5.2-codex`) |
 | `max` | GPT-5.6 / GPT-6 / Daybreak ceiling tier |
 | `ultra` | Codex client-side orchestration tier; sent as `xhigh` on GPT-6.2 Astra/Sol, GPT-6 Astra, GPT-6.1 Sol, and GPT-6.1 Terra and `max` elsewhere — this plugin does not spawn subagents |
+| `persistent` | Codex's long-running mode, offered on `gpt-6.3-astra`. Sent as `reasoning.effort: "disabled"`, the Responses API name Codex uses. Never swapped for another effort: fast-session tuning skips it, model fallback won't degrade it onto a model without it, and a backend rejection comes back as a clear 400 without rotating accounts. The plugin does not add Codex's persistent-mode instructions or deadline reminders. Not served to ChatGPT accounts or the public API as of 2026-12-12 |
 
 ### Reasoning summary / text verbosity / include / store
 
@@ -198,6 +200,7 @@ Legacy display names can still normalize. If no model is supplied, the default i
 - bare `gpt-6` maps to `gpt-6-astra`
 - bare `gpt-6.1` maps to `gpt-6.1-sol`; `gpt-6.1-terra` is a separate model.
 - bare `gpt-6.2` is this plugin's convenience alias for `gpt-6.2-sol`; the official API ids are `gpt-6.2-astra` and `gpt-6.2-sol`.
+- `gpt-6.3-astra` has no bare `gpt-6.3` alias, since there is no GPT-6.3 Sol.
 - `gpt-daybreak-blue` and `gpt-daybreak-red` map to the catalog `-latest` IDs; `gpt-5.6-cyber` maps to itself
 - `<model>-daybreak[-<effort>]` maps to `<model>` and requests `daybreak_blue` (see [Daybreak access program](#daybreak-access-program))
 - bare `gpt-5.6` maps to `gpt-5.6-sol`; `gpt-5.6-terra` and `gpt-5.6-luna` are separate models
@@ -214,8 +217,8 @@ Legacy display names can still normalize. If no model is supplied, the default i
 
 ### Catalog notes
 
-- The shipped templates carry 14 base model families and 77 variants
-  (`--modern`) or 77 explicit selector entries (`--legacy` / added by `--full`).
+- The shipped templates carry 15 base model families and 84 variants
+  (`--modern`) or 84 explicit selector entries (`--legacy` / added by `--full`).
   The default install writes no catalog at all — it registers the plugin and
   preserves `provider.openai`.
 - `gpt-daybreak-blue-latest`, `gpt-daybreak-red-latest`, `gpt-5.6-cyber`, and
@@ -541,9 +544,10 @@ unknown backend slugs keep their full selector, so custom rows for an unknown
 `model` and `model-high` remain distinct.
 
 Default chains (each row is the tail of the general order
-`gpt-6.2-astra > gpt-6.2-sol > gpt-6.1-sol > gpt-6-sol > gpt-5.6-sol > gpt-5.6-terra > gpt-5.5 >
+`gpt-6.3-astra > gpt-6.2-astra > gpt-6.2-sol > gpt-6.1-sol > gpt-6-sol > gpt-5.6-sol > gpt-5.6-terra > gpt-5.5 >
 gpt-6-luna > gpt-5.6-luna` after its own model):
 
+- `gpt-6.3-astra → gpt-6.2-astra → gpt-6.2-sol → gpt-6.1-sol → gpt-6-sol → gpt-5.6-sol → gpt-5.6-terra → gpt-5.5 → gpt-6-luna → gpt-5.6-luna` (ChatGPT accounts currently get HTTP 400 `model_not_in_accessible_catalog` for 6.3 Astra, so this lands on `gpt-6.2-astra`)
 - `gpt-6.2-astra → gpt-6.2-sol → gpt-6.1-sol → gpt-6-sol → gpt-5.6-sol → gpt-5.6-terra → gpt-5.5 → gpt-6-luna → gpt-5.6-luna`
 - `gpt-6.2-sol → gpt-6.1-sol → gpt-6-sol → gpt-5.6-sol → gpt-5.6-terra → gpt-5.5 → gpt-6-luna → gpt-5.6-luna`
 - `gpt-6-astra → gpt-6.1-sol → gpt-6-sol → gpt-5.6-sol → gpt-5.6-terra → gpt-5.5 → gpt-6-luna → gpt-5.6-luna`

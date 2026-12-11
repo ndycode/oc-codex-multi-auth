@@ -219,6 +219,7 @@ import {
 	clampReasoningForModel,
 	upsertBackendModelIdentityMessage,
 } from "./lib/request/request-transformer.js";
+import { persistentEffortBlocksFallback } from "./lib/request/helpers/persistent-effort.js";
 import { TurnStateStore } from "./lib/request/turn-state.js";
 import {
 	getRateLimitBackoff,
@@ -3095,6 +3096,20 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 							// fallback into a hard 400) and the per-model body shape. Both the
 							// entitlement fallback and the quota fallback go through here so
 							// the two can never drift apart on any of them.
+							// The reasoning the request will actually send: the transformed
+							// body when there is one, else the raw body (native mode).
+							const getOutgoingReasoning = (): { effort?: unknown } | undefined => {
+								if (transformedBody && typeof transformedBody === "object") {
+									return transformedBody.reasoning;
+								}
+								if (typeof requestInit?.body !== "string") return undefined;
+								try {
+									const parsed = JSON.parse(requestInit.body) as { reasoning?: { effort?: unknown } };
+									return parsed && typeof parsed.reasoning === "object" ? parsed.reasoning : undefined;
+								} catch {
+									return undefined;
+								}
+							};
 							const applyModelFallback = async (
 								previousModel: string,
 								target: string,
@@ -4177,7 +4192,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 				break;
 			}
 
-			const fallbackModel = daybreakRequested ? undefined : resolveUnsupportedCodexFallbackModel({
+			const chainFallbackModel = daybreakRequested ? undefined : resolveUnsupportedCodexFallbackModel({
 				requestedModel: model,
 				errorBody,
 				attemptedModels: attemptedUnsupportedFallbackModels,
@@ -4185,6 +4200,18 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 				fallbackToGpt52OnUnsupportedGpt53,
 				customChain: unsupportedCodexFallbackChain,
 			});
+			// A persistent-effort request never degrades onto a model without
+			// that effort; the original unsupported-model error is returned.
+			const fallbackModel =
+				chainFallbackModel &&
+				persistentEffortBlocksFallback(getOutgoingReasoning(), chainFallbackModel)
+					? undefined
+					: chainFallbackModel;
+			if (chainFallbackModel && !fallbackModel) {
+				logWarn(
+					`Model ${model ?? "requested model"} is unsupported and the request uses persistent reasoning, which ${chainFallbackModel} does not offer. Not falling back.`,
+				);
+			}
 
 			if (fallbackModel) {
 				const previousModel = model ?? "gpt-5-codex";
@@ -4979,6 +5006,10 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 											fallbackToGpt52OnUnsupportedGpt53,
 										});
 										if (!candidate || rejected.has(candidate)) break;
+										if (persistentEffortBlocksFallback(getOutgoingReasoning(), candidate)) {
+											rejected.add(candidate);
+											continue;
+										}
 										// Only degrade to a model some account can serve NOW,
 										// otherwise the hop just moves the same block sideways.
 										const candidatePool = getModelAccountPool(pluginConfig, candidate);

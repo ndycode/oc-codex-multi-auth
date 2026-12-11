@@ -67,6 +67,16 @@ export const GPT_61_TERRA_MODEL_ID = "gpt-6.1-terra" as const;
 export const GPT_62_ASTRA_MODEL_ID = "gpt-6.2-astra" as const;
 export const GPT_62_SOL_MODEL_ID = "gpt-6.2-sol" as const;
 
+/**
+ * GPT-6.3 Astra. Live on the OpenAI API as of 2026-12-12, but not yet in the
+ * ChatGPT-account Codex catalog: the backend answers HTTP 400
+ * `model_not_in_accessible_catalog` with the usual "not supported when using
+ * Codex with a ChatGPT account" message, so it is opt-in and never a default.
+ * OpenAI has not published separate effort or context specs for it, so it
+ * reuses GPT-6.2 Astra's envelope.
+ */
+export const GPT_63_ASTRA_MODEL_ID = "gpt-6.3-astra" as const;
+
 
 /**
  * Daybreak cyber tiers, verified in the Codex model catalog
@@ -110,6 +120,11 @@ const LOW_TO_ULTRA_EFFORT_SUFFIXES = [
 ] as const;
 /** GPT-6.2 accepts low through max; ultra is a Codex client tier resolved to xhigh. */
 const GPT_62_EFFORT_SUFFIXES = LOW_TO_ULTRA_EFFORT_SUFFIXES;
+/**
+ * GPT-6.3 Astra takes GPT-6.2 Astra's efforts (no published 6.3 list yet)
+ * plus `persistent`, Codex's long-running effort. See getReasoningConfig.
+ */
+const GPT_63_EFFORT_SUFFIXES = [...GPT_62_EFFORT_SUFFIXES, "-persistent"] as const;
 const GPT_56_SOL_TERRA_EFFORT_SUFFIXES = LOW_TO_ULTRA_EFFORT_SUFFIXES;
 const GPT_56_LUNA_EFFORT_SUFFIXES = [
 	"",
@@ -150,6 +165,10 @@ function expandEffortAliases(
 }
 
 export const MODEL_MAP: Record<string, string> = {
+	// GPT-6.3 Astra is opt-in only until ChatGPT accounts can serve it. There
+	// is no GPT-6.3 Sol, so there is no bare `gpt-6.3` alias either.
+	...expandEffortAliases(GPT_63_ASTRA_MODEL_ID, GPT_63_EFFORT_SUFFIXES),
+
 	// GPT-6.2 is the current OpenAI family. These are the exact API ids. The
 	// bare `gpt-6.2` selector is a plugin convenience alias for Sol, mirroring
 	// the existing bare `gpt-6.1` -> Sol convention; it is not an OpenAI API id.

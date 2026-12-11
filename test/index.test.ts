@@ -6420,6 +6420,48 @@ describe("OpenAIOAuthPlugin fetch handler", () => {
 		expect(JSON.parse(secondInit.body as string).model).toBe("gpt-5.4");
 	});
 
+	it("does not fall back from a persistent-effort gpt-6.3-astra request onto gpt-6.2-astra", async () => {
+		const configModule = await import("../lib/config.js");
+		const fetchHelpers = await import("../lib/request/fetch-helpers.js");
+		const rejection = {
+			error: {
+				code: "model_not_supported_with_chatgpt_account",
+				message:
+					"The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.",
+			},
+		};
+
+		vi.mocked(configModule.getFallbackOnUnsupportedCodexModel).mockReturnValueOnce(true);
+		vi.mocked(fetchHelpers.transformRequestForCodex).mockResolvedValueOnce({
+			updatedInit: {
+				method: "POST",
+				body: JSON.stringify({ model: "gpt-6.3-astra", reasoning: { effort: "disabled" } }),
+			},
+			body: { model: "gpt-6.3-astra", reasoning: { effort: "disabled", summary: "auto" } },
+		});
+		vi.mocked(fetchHelpers.handleErrorResponse).mockResolvedValueOnce({
+			response: new Response(JSON.stringify(rejection), { status: 400 }),
+			rateLimit: undefined,
+			errorBody: rejection,
+		});
+		vi.mocked(fetchHelpers.resolveUnsupportedCodexFallbackModel).mockReturnValueOnce("gpt-6.2-astra");
+
+		globalThis.fetch = vi
+			.fn()
+			.mockResolvedValueOnce(new Response("bad", { status: 400 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ content: "ok" }), { status: 200 }));
+
+		const { sdk } = await setupPlugin();
+		const response = await sdk.fetch!("https://api.openai.com/v1/chat", {
+			method: "POST",
+			body: JSON.stringify({ model: "gpt-6.3-astra" }),
+		});
+
+		expect(response.status).toBe(400);
+		expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+		expect(await response.text()).toContain("gpt-6.3-astra");
+	});
+
 	it("surfaces fallback routing visibility through json ops tools", async () => {
 		const configModule = await import("../lib/config.js");
 		const fetchHelpers = await import("../lib/request/fetch-helpers.js");

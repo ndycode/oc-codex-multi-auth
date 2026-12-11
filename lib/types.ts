@@ -29,7 +29,10 @@ export interface ConfigOptions {
 		| "high"
 		| "xhigh"
 		| "max"
-		| "ultra";
+		| "ultra"
+		| "persistent"
+		// The Responses API name for `persistent`; accepted as the same effort.
+		| "disabled";
 	reasoningSummary?: "auto" | "concise" | "detailed" | "none" | "off" | "on";
 	textVerbosity?: "low" | "medium" | "high";
 	include?: string[];
@@ -52,10 +55,12 @@ export interface ConfigOptions {
  * `ultra` is deliberately absent: it is a client-side tier that Codex resolves
  * before sending (codex-rs/protocol/src/openai_models/reasoning_effort.rs
  * `resolve_reasoning_effort`), so it must never reach the backend.
+ * `persistent` is absent for the same reason: Codex keeps it in local
+ * settings but sends the Responses API name, `disabled`.
  * `summary: "none"` is a request to omit the field; the serializer drops it.
  */
 export interface ReasoningConfig {
-	effort: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+	effort: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "disabled";
 	summary: "auto" | "concise" | "detailed" | "none";
 	context?: "all_turns";
 }
