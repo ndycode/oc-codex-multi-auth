@@ -5,6 +5,11 @@ Dates use ISO format (`YYYY-MM-DD`).
 
 This repository's current stable release line is `6.x`. Full release notes live in [`docs/releases/`](docs/releases/). Conventions: entry headings are `## [x.y.z] - YYYY-MM-DD`; section headings come from `Added`, `Changed`, `Fixed`, `Removed`, `Security`, `Internal`, and `Notes`; issue and pull-request references link as `[#N](https://github.com/ndycode/oc-codex-multi-auth/pull/N)`.
 
+## [6.35.0] - 2026-12-12
+
+GPT-6.3 Astra and the `persistent` reasoning effort are available, OpenCode V2 gets `/codex-switch`, and Codex OAuth connections default image generation to the subscription. The templates now cover 15 base models and 84 variants.
+[Full notes](docs/releases/v6.35.0.md).
+
 ## [6.34.1] - 2026-12-01
 
 Plugin entrypoints now load the runtime graph lazily. Request shaping uses copy-on-write payloads, shared prompt resolution work, cached backoff keys, and batched SSE decoding.
