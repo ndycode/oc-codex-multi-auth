@@ -65,6 +65,11 @@ Credential writes no longer leak an open handle when an fsync wedges past the wr
 The standalone `limits` report now reads the plugin's last readings by default — no upstream calls unless `--refresh` is passed — sorts accounts by account, usage, or reset time with `--sort`, names the Business workspace each seat belongs to, and prints readable percentages, renewal times, and plan lines for large pools.
 [Full notes](docs/releases/v6.25.1.md).
 
+## [6.25.0] - 2026-09-28
+
+Same code as 6.25.1, which replaced it six minutes later with only a version change.
+[Full notes](docs/releases/v6.25.0.md).
+
 ## [6.24.0] - 2026-09-25
 
 OpenCode V2 (2.0.16+) is now supported, with the same account pool, Codex routing, account tools and quota status bar. See the README for setup. The installer's new `--v2` flag registers the plugin but will not touch an existing `opencode.jsonc` or V1 `plugin` entries.
