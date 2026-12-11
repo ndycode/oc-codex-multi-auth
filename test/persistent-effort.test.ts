@@ -4,6 +4,7 @@ import {
 	isPersistentReasoningEffort,
 	modelSupportsPersistentEffort,
 	persistentEffortBlocksFallback,
+	resolveStreamLimitsForEffort,
 } from "../lib/request/helpers/persistent-effort.js";
 import { getEffortSuffix } from "../lib/request/helpers/effort-suffix.js";
 import {
@@ -61,6 +62,23 @@ describe("persistent reasoning effort", () => {
 		expect(persistentEffortBlocksFallback({ effort: "disabled" }, ASTRA_63)).toBe(false);
 		expect(persistentEffortBlocksFallback({ effort: "max" }, "gpt-6.2-astra")).toBe(false);
 		expect(persistentEffortBlocksFallback(undefined, "gpt-6.2-astra")).toBe(false);
+	});
+
+	it("lifts the non-streaming stall and total caps for persistent turns only", () => {
+		const configured = { streamStallTimeoutMs: 45_000, maxStreamDurationMs: 300_000 };
+		expect(resolveStreamLimitsForEffort("high", configured)).toBe(configured);
+		expect(resolveStreamLimitsForEffort(undefined, configured)).toBe(configured);
+		expect(resolveStreamLimitsForEffort("disabled", configured)).toEqual({
+			streamStallTimeoutMs: 300_000,
+			maxStreamDurationMs: 24 * 60 * 60 * 1000,
+		});
+		// A larger configured value still wins.
+		expect(
+			resolveStreamLimitsForEffort("persistent", {
+				streamStallTimeoutMs: 900_000,
+				maxStreamDurationMs: 48 * 60 * 60 * 1000,
+			}),
+		).toEqual({ streamStallTimeoutMs: 900_000, maxStreamDurationMs: 48 * 60 * 60 * 1000 });
 	});
 
 	it("skips fast-session tuning for a persistent request", async () => {
@@ -163,10 +181,14 @@ describe("persistent reasoning effort", () => {
 		expect(payload.error.message).toContain("Invalid value: 'disabled'");
 	});
 
-	it("leaves unrelated reasoning.effort errors alone", async () => {
+	it.each([
+		"Invalid value: 'ultra'. Supported values are: 'low' and 'high'.",
+		"Invalid value: 'bogus'. Supported values are: 'low', 'disabled'.",
+		"Invalid value: 'bogus'. Allowed values: 'persistent'.",
+	])("leaves other reasoning.effort errors alone: %s", async (message) => {
 		const upstream = {
 			error: {
-				message: "Invalid value: 'ultra'. Supported values are: 'low' and 'high'.",
+				message,
 				type: "invalid_request_error",
 				param: "reasoning.effort",
 				code: "invalid_value",

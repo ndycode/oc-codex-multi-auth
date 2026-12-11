@@ -6462,6 +6462,39 @@ describe("OpenAIOAuthPlugin fetch handler", () => {
 		expect(await response.text()).toContain("gpt-6.3-astra");
 	});
 
+	it.each([
+		["disabled", 300_000, 24 * 60 * 60 * 1000],
+		["high", 45_000, 300_000],
+	] as const)(
+		"gives a %s-effort response the matching stream limits",
+		async (effort, expectedStallMs, expectedMaxMs) => {
+			const fetchHelpers = await import("../lib/request/fetch-helpers.js");
+			vi.mocked(fetchHelpers.transformRequestForCodex).mockResolvedValueOnce({
+				updatedInit: {
+					method: "POST",
+					body: JSON.stringify({ model: "gpt-6.3-astra", reasoning: { effort } }),
+				},
+				body: { model: "gpt-6.3-astra", reasoning: { effort, summary: "auto" } },
+			});
+			vi.mocked(fetchHelpers.handleSuccessResponse).mockClear();
+			globalThis.fetch = vi
+				.fn()
+				.mockResolvedValueOnce(new Response(JSON.stringify({ content: "ok" }), { status: 200 }));
+
+			const { sdk } = await setupPlugin();
+			const response = await sdk.fetch!("https://api.openai.com/v1/chat", {
+				method: "POST",
+				body: JSON.stringify({ model: "gpt-6.3-astra" }),
+			});
+
+			expect(response.status).toBe(200);
+			const options = vi.mocked(fetchHelpers.handleSuccessResponse).mock.calls[0]?.[2];
+			expect(options?.streamStallTimeoutMs).toBe(expectedStallMs);
+			expect(options?.maxStreamDurationMs).toBeGreaterThan(expectedMaxMs - 1_000);
+			expect(options?.maxStreamDurationMs).toBeLessThanOrEqual(expectedMaxMs);
+		},
+	);
+
 	it("surfaces fallback routing visibility through json ops tools", async () => {
 		const configModule = await import("../lib/config.js");
 		const fetchHelpers = await import("../lib/request/fetch-helpers.js");

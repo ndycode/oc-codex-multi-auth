@@ -57,6 +57,18 @@ function collectCurrentDocumentationFiles(): string[] {
 	].sort();
 }
 
+/**
+ * Current docs minus the per-version release notes. A release note records
+ * the catalog counts and package version of the release it describes, so
+ * checks that pin those values to today's templates and package.json skip
+ * it. Every other check still reads the release notes.
+ */
+function collectCurrentDocumentationFilesExceptReleaseNotes(): string[] {
+	return collectCurrentDocumentationFiles().filter(
+		(relativePath) => !relativePath.startsWith("docs/releases/"),
+	);
+}
+
 function repoPathExists(relativePath: string): boolean {
 	try {
 		const stats = statSync(path.resolve(testDir, "..", relativePath));
@@ -335,7 +347,7 @@ describe("runtime documentation parity", () => {
 			"g",
 		);
 
-		for (const relativePath of collectCurrentDocumentationFiles()) {
+		for (const relativePath of collectCurrentDocumentationFilesExceptReleaseNotes()) {
 			const contents = readRepoFile(relativePath);
 			for (const match of contents.matchAll(countPattern)) {
 				const phrase = match[0];
@@ -695,7 +707,7 @@ describe("runtime documentation parity", () => {
 		const { version } = JSON.parse(readRepoFile("package.json")) as { version: string };
 		const hits: string[] = [];
 
-		for (const relativePath of collectCurrentDocumentationFiles()) {
+		for (const relativePath of collectCurrentDocumentationFilesExceptReleaseNotes()) {
 			const fileContents = readRepoFile(relativePath);
 			for (const match of fileContents.matchAll(
 				/(?:package |version[: ]|v)(\d+\.\d+\.\d+)\b/gi,

@@ -1650,10 +1650,14 @@ function getPersistentEffortRejection(
         const param = typeof error.param === "string" ? error.param : "";
         const namesEffort =
                 param === "reasoning.effort" || /reasoning\.effort/i.test(error.message);
+        // Only the rejected value counts, not the list of accepted ones: a
+        // future "Supported values are: ..., 'disabled'" must not blame a
+        // persistent request that was never made.
+        const rejectedPart = error.message.split(/\b(?:supported|allowed|valid) values?\b/i)[0] ?? "";
         const namesPersistent = new RegExp(
                 `['"](?:persistent|${PERSISTENT_WIRE_EFFORT})['"]`,
                 "i",
-        ).test(error.message);
+        ).test(rejectedPart);
         if (!namesEffort || !namesPersistent) return undefined;
         return {
                 message: error.message,

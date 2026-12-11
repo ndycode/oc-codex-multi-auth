@@ -219,7 +219,10 @@ import {
 	clampReasoningForModel,
 	upsertBackendModelIdentityMessage,
 } from "./lib/request/request-transformer.js";
-import { persistentEffortBlocksFallback } from "./lib/request/helpers/persistent-effort.js";
+import {
+	persistentEffortBlocksFallback,
+	resolveStreamLimitsForEffort,
+} from "./lib/request/helpers/persistent-effort.js";
 import { TurnStateStore } from "./lib/request/turn-state.js";
 import {
 	getRateLimitBackoff,
@@ -4657,9 +4660,18 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 					runtimeMetrics.cumulativeLatencyMs += fetchLatencyMs;
 					let successResponse: Response;
 					try {
+						// Persistent turns can run for hours; the default non-streaming
+						// caps (45s gap, 5min total) would cut them off.
+						const streamLimits = resolveStreamLimitsForEffort(
+							getOutgoingReasoning()?.effort,
+							{ streamStallTimeoutMs, maxStreamDurationMs },
+						);
 						successResponse = await handleSuccessResponse(response, isStreaming, {
-							streamStallTimeoutMs,
-							maxStreamDurationMs: Math.max(1_000, maxStreamDurationMs - responsePeekElapsedMs),
+							streamStallTimeoutMs: streamLimits.streamStallTimeoutMs,
+							maxStreamDurationMs: Math.max(
+								1_000,
+								streamLimits.maxStreamDurationMs - responsePeekElapsedMs,
+							),
 						});
 					} catch (streamError) {
 						// A stream stall or SSE-parse failure happened AFTER a token was
