@@ -51,8 +51,10 @@ export function createCodexAccountSwitcher(ctx: ToolContext, enqueue = createAcc
 		}
 		// Cold cache: hold the shared load slot so a bootstrap starting now
 		// waits for this switch's manager instead of loading the old selection.
-		let settle!: (manager: AccountManager | Promise<AccountManager>) => void;
-		const reserved = new Promise<AccountManager>((resolve) => { settle = resolve; });
+		let settle!: (manager: AccountManager) => void;
+		let fail!: (error: Error) => void;
+		const reserved = new Promise<AccountManager>((resolve, reject) => { settle = resolve; fail = reject; });
+		void reserved.catch(() => undefined);
 		ctx.accountManagerPromiseRef.current = reserved;
 		let installed: AccountManager | undefined;
 		try {
@@ -63,11 +65,11 @@ export function createCodexAccountSwitcher(ctx: ToolContext, enqueue = createAcc
 			if (installed) {
 				settle(installed);
 			} else {
-				const load = AccountManager.loadFromDisk();
-				settle(load);
-				void reserved.catch(() => {
-					if (ctx.accountManagerPromiseRef.current === reserved) ctx.accountManagerPromiseRef.current = null;
-				});
+				// Free the slot rather than fill it: only a bootstrap's own load
+				// carries the host credential fallback. A load that raced onto the
+				// reservation fails once and the next request loads normally.
+				if (ctx.accountManagerPromiseRef.current === reserved) ctx.accountManagerPromiseRef.current = null;
+				fail(new Error("An account switch did not complete; retry the request."));
 			}
 		}
 	}

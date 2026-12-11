@@ -217,6 +217,22 @@ describe("accounts live reload", () => {
 		expect(ctx.accountManagerPromiseRef.current).toBeNull();
 		expect(ctx.cachedAccountManagerRef.current).toBeNull();
 	});
+	it("frees the load slot after a cold switch that commits nothing", async () => {
+		const { ctx, seeded, spy } = await seedTwoAccountCache();
+		seeded.disposeShutdownHandler();
+		ctx.cachedAccountManagerRef.current = null;
+		ctx.accountManagerPromiseRef.current = null;
+		spy.mockReset();
+		const switched = captured.switchAccount!(9, { signal: new AbortController().signal });
+		await Promise.resolve();
+		const racedLoad = ctx.accountManagerPromiseRef.current;
+		expect(racedLoad).not.toBeNull();
+		await expect(switched).resolves.toMatchObject({ kind: "invalid" });
+		await expect(racedLoad).rejects.toThrow("retry");
+		expect(ctx.accountManagerPromiseRef.current).toBeNull();
+		expect(ctx.cachedAccountManagerRef.current).toBeNull();
+		expect(spy).not.toHaveBeenCalled();
+	});
 	it("drops a queued cache reload once the runtime is disposed", async () => {
 		const { ctx, seeded, paused, resume, spy } = await seedTwoAccountCache();
 		const first = ctx.reloadCachedAccountManager();
