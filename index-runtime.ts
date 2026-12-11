@@ -2640,6 +2640,7 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 					resolveMutex = resolve;
 				});
 				try {
+					const joinedLoad = accountManagerPromise !== null;
 					if (!accountManagerPromise) {
 						// Evict the cached promise if the load rejects. Without this a
 						// transient read failure — a momentary Windows file lock, a
@@ -2667,9 +2668,23 @@ async function createPluginRuntime({ client, directory = process.cwd() }: {
 					} else {
 						cachedAccountManager = loadedManager;
 					}
-					const accountManager = cachedAccountManager ?? loadedManager;
-					await ensureAccountsWatcher();
+					let accountManager = cachedAccountManager ?? loadedManager;
 					const refreshToken = authFallback?.refresh ?? "";
+					if (joinedLoad && refreshToken && !accountManager.hasRefreshToken(refreshToken)) {
+						// A load started elsewhere (a cold /codex-switch or a fetch)
+						// never saw the host credential. Reload once with it; disk
+						// already holds any selection that load published.
+						const adopted = await AccountManager.loadFromDisk(authFallback);
+						if (cachedAccountManager === accountManager) {
+							accountManager.disposeShutdownHandler();
+							cachedAccountManager = adopted;
+							accountManagerPromise = Promise.resolve(adopted);
+							accountManager = adopted;
+						} else {
+							adopted.disposeShutdownHandler();
+						}
+					}
+					await ensureAccountsWatcher();
 					const needsPersist =
 						refreshToken &&
 						!accountManager.hasRefreshToken(refreshToken);

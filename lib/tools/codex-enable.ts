@@ -153,7 +153,7 @@ export function createCodexEnableTool(ctx: ToolContext): ToolDefinition {
 						peerAccounts: accounts,
 					});
 					if (account.enabled !== false) {
-						AccountManager.applyManualEnable(account);
+						AccountManager.applyManualEnable(account, false);
 						return { kind: "already-enabled", label };
 					}
 

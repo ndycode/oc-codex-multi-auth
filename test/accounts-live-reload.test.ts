@@ -233,6 +233,24 @@ describe("accounts live reload", () => {
 		expect(ctx.cachedAccountManagerRef.current).toBeNull();
 		expect(spy).not.toHaveBeenCalled();
 	});
+	it("applies the host credential when the loader joins a cold switch's load", async () => {
+		const { ctx, seeded, paused, resume } = await seedTwoAccountCache();
+		seeded.disposeShutdownHandler();
+		ctx.cachedAccountManagerRef.current = null;
+		ctx.accountManagerPromiseRef.current = null;
+		const switched = captured.switchAccount!(2, { signal: new AbortController().signal });
+		await paused.promise;
+		const loader = plugin.auth!.loader!;
+		const loaded = Reflect.apply(loader, undefined, [async () => ({
+			type: "oauth", refresh: "FAKE_HOST_REFRESH", access: "FAKE_HOST_ACCESS", expires: Date.now() + 3_600_000,
+		}), {}]);
+		resume.resolve();
+		await expect(switched).resolves.toMatchObject({ kind: "ok" });
+		await loaded;
+		const manager = ctx.cachedAccountManagerRef.current!;
+		expect(manager.hasRefreshToken("FAKE_HOST_REFRESH")).toBe(true);
+		expect(manager.getCurrentAccount()?.index).toBe(1);
+	});
 	it("drops a queued cache reload once the runtime is disposed", async () => {
 		const { ctx, seeded, paused, resume, spy } = await seedTwoAccountCache();
 		const first = ctx.reloadCachedAccountManager();

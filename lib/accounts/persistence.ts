@@ -79,7 +79,7 @@ export class AccountPersistence {
 	 * under the storage lease, after the enable persists, so no later save of
 	 * this pool can re-apply the disable.
 	 */
-	static applyManualEnable(record: AccountMetadataV3): void {
+	static applyManualEnable(record: AccountMetadataV3, clearedAuthFailureCooldown = true): void {
 		const path = getStoragePath();
 		const identity = getWorkspaceIdentityKey(record);
 		for (const ref of AccountPersistence.all) {
@@ -97,8 +97,11 @@ export class AccountPersistence {
 				if (getEnforceableMissingOAuthScopesAcross([record.oauthScope, account.oauthScope]).length > 0) continue;
 				account.enabled = record.enabled;
 				account.accountNote = record.accountNote;
-				account.coolingDownUntil = record.coolingDownUntil;
-				account.cooldownReason = record.cooldownReason;
+				// Other cooldowns are fresh evidence this enable did not touch.
+				if (clearedAuthFailureCooldown && account.cooldownReason === "auth-failure") {
+					delete account.coolingDownUntil;
+					delete account.cooldownReason;
+				}
 			}
 		}
 	}

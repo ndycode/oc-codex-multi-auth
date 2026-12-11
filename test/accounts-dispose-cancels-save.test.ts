@@ -242,6 +242,19 @@ describe("AccountManager.disposeShutdownHandler", () => {
 		expect(peer.getAccountAt(0)?.enabled).toBe(false);
 	});
 
+	it("keeps a peer's live cooldown when the account was already enabled", async () => {
+		const peer = new AccountManager(undefined, storageOf(ON_DISK_ACCOUNTS));
+		managers.push(peer);
+		const account = peer.getAccountAt(0)!;
+		account.coolingDownUntil = Date.now() + 60_000;
+		account.cooldownReason = "auth-failure";
+		const record = (await readStored()).accounts[0]!;
+		AccountManager.applyManualEnable(record, false);
+		expect(peer.getAccountAt(0)?.cooldownReason).toBe("auth-failure");
+		AccountManager.applyManualEnable(record);
+		expect(peer.getAccountAt(0)?.cooldownReason).toBeUndefined();
+	});
+
 	it.each([
 		{ relogin: false, failFlush: false },
 		{ relogin: true, failFlush: false },
