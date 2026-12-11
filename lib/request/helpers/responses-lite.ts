@@ -43,6 +43,7 @@ import {
 	GPT_61_TERRA_MODEL_ID,
 	GPT_62_ASTRA_MODEL_ID,
 	GPT_62_SOL_MODEL_ID,
+	GPT_63_ASTRA_MODEL_ID,
 	getNormalizedModel,
 } from "./model-map.js";
 import { stripEffortSuffix } from "./effort-suffix.js";
@@ -78,6 +79,8 @@ const RESPONSES_LITE_MODELS: ReadonlySet<string> = new Set([
 	GPT_61_TERRA_MODEL_ID,
 	GPT_62_ASTRA_MODEL_ID,
 	GPT_62_SOL_MODEL_ID,
+	// No catalog entry yet; assumed lite like every GPT-6.x Astra before it.
+	GPT_63_ASTRA_MODEL_ID,
 ]);
 
 /** Header Codex sets on every responses-lite request. */

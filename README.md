@@ -17,7 +17,7 @@ Using the official Codex CLI rather than OpenCode? The sibling project [`codex-m
 
 - **Account pool** — OAuth login for multiple ChatGPT accounts, stored locally under `~/.opencode`, with a shared global pool by default; set `CODEX_AUTH_PER_PROJECT_ACCOUNTS=1` to opt into per-project pools under `projects/<project-key>/`.
 - **Rotation** — health-scored hybrid selection picks the best enabled account per request, with cooldowns, automatic token refresh, and failover on rate limits.
-- **Model catalog** — 14 base models covering 77 variants: GPT-6.1 Sol/Terra, GPT-6 Astra/Sol/Luna, the GPT-5.6 tiers, GPT-5.5, and more, routed through the stateless Codex contract (`store: false` + `reasoning.encrypted_content`).
+- **Model catalog** — 15 base models covering 84 variants: GPT-6.1 Sol/Terra, GPT-6 Astra/Sol/Luna, the GPT-5.6 tiers, GPT-5.5, and more, routed through the stateless Codex contract (`store: false` + `reasoning.encrypted_content`).
 - **Quota in the prompt** — the TUI prompt line shows remaining quota for the serving account, the whole pool, or banked reset credits, with rotating screens.
 - **`codex-*` tools** — 25 in-session tools for switching, labeling, tagging, limits, diagnostics, and repair.
 - **Standalone CLI** — the same package runs `status`, `list`, `limits`, `doctor`, and friends directly — no agent, no token cost.
@@ -38,9 +38,9 @@ With no flag, the installer only registers the plugin: it adds the plugin entry 
 | Flag | Effect |
 | --- | --- |
 | (none) / `--plugin-only` | Register the plugin entries only |
-| `--modern` | Also install the compact catalog: 14 base models with 77 variants |
-| `--full` | Also install the compact bases plus 77 explicit selector IDs (`openai/gpt-5.5-medium`) |
-| `--legacy` | Install the explicit-only catalog (77 entries) |
+| `--modern` | Also install the compact catalog: 15 base models with 84 variants |
+| `--full` | Also install the compact bases plus 84 explicit selector IDs (`openai/gpt-5.5-medium`) |
+| `--legacy` | Install the explicit-only catalog (84 entries) |
 | `--v2` | Register for OpenCode V2 instead (plugin only; see below) |
 | `--dry-run` | Show what would change without writing |
 | `--no-cache-clear` | Skip clearing the OpenCode plugin cache |
@@ -148,7 +148,7 @@ Accounts whose plan quota is used up are left alone until it resets, even when t
 
 ## Models
 
-`--modern` and `--full` install **14 base models** covering **77 variants** (selectable via `--variant`); `--legacy` installs the 77 as explicit IDs.
+`--modern` and `--full` install **15 base models** covering **84 variants** (selectable via `--variant`); `--legacy` installs the 84 as explicit IDs.
 
 Unknown backend-style model IDs are sent unchanged after removing the provider prefix. The backend may reject an unavailable ID, and configured fallback policies can still apply. Known model aliases and their effort suffixes continue to resolve through the model map.
 
@@ -156,6 +156,7 @@ Unknown backend-style model IDs are sent unchanged after removing the provider p
 | --- | --- |
 | `gpt-6.1-sol` | current workhorse and catalog default |
 | `gpt-6.1-terra` | distinct model with low, medium, high, xhigh, max, and ultra efforts; default low |
+| `gpt-6.3-astra` | GPT-6.3 frontier model; same efforts as 6.2 Astra plus `persistent`. Not yet served to ChatGPT accounts, so requests fall back to `gpt-6.2-astra` until OpenAI enables it. A `persistent` request does not fall back; it returns the unsupported-model error |
 | `gpt-6.2-astra` | GPT-6.2 frontier model; low through max plus the client-side ultra tier |
 | `gpt-6.2-sol` | GPT-6.2 everyday-work model; low through max plus the client-side ultra tier |
 | `gpt-6-astra` | frontier model |

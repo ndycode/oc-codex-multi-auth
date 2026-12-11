@@ -279,13 +279,18 @@ export function processSsePayload(payload: string): ParsedSseResult | null {
  * @param headers - Response headers
  * @param options - Optional `streamStallTimeoutMs` (floored at 1000ms,
  *   inter-chunk gap) and `maxStreamDurationMs` (floored at 1000ms, total
- *   post-headers deadline that a drip cannot keep resetting)
+ *   post-headers deadline that a drip cannot keep resetting), plus the
+ *   caller's `signal`: aborting it stops the read and cancels the body
  * @returns Response with JSON body
  */
 export async function convertSseToJson(
 	response: Response,
 	headers: Headers,
-	options?: { streamStallTimeoutMs?: number; maxStreamDurationMs?: number },
+	options?: {
+		streamStallTimeoutMs?: number;
+		maxStreamDurationMs?: number;
+		signal?: AbortSignal | null;
+	},
 ): Promise<Response> {
 	if (!response.body) {
 		throw new RequestError('[openai-codex-plugin] Response has no body', {
@@ -444,6 +449,31 @@ export async function convertSseToJson(
 		deadlineReject = reject;
 	});
 	deadlinePromise.catch(() => {});
+	// The caller's cancel. Without it a cancelled non-streaming request kept
+	// reading until the stall or total limit, which for a persistent turn is
+	// up to a day.
+	const signal = options?.signal ?? undefined;
+	let abortReject: ((error: Error) => void) | undefined;
+	const abortPromise = new Promise<never>((_, reject) => {
+		abortReject = reject;
+	});
+	abortPromise.catch(() => {});
+	const onAbort = (): void => {
+		// Build a fresh error. The caller's reason can be a DOMException
+		// (AbortSignal.timeout gives a TimeoutError), whose name can't be set.
+		const reason: unknown = signal?.reason;
+		const message =
+			reason instanceof Error && reason.message
+				? reason.message
+				: typeof reason === "string" && reason
+					? reason
+					: "Aborted";
+		const error = new Error(message, { cause: reason });
+		error.name = "AbortError";
+		abortReject?.(error);
+	};
+	if (signal?.aborted) onAbort();
+	else signal?.addEventListener("abort", onAbort, { once: true });
 	const deadlineTimer = setTimeout(() => {
 		deadlineReject?.(
 			new Error(
@@ -460,6 +490,7 @@ export async function convertSseToJson(
 				reader.read(),
 				stallPromise,
 				deadlinePromise,
+				abortPromise,
 			]);
 			if (done || !value) break;
 			totalBytes += value.byteLength;
@@ -677,6 +708,7 @@ export async function convertSseToJson(
 	} finally {
 		if (stallTimer !== undefined) clearTimeout(stallTimer);
 		clearTimeout(deadlineTimer);
+		signal?.removeEventListener("abort", onAbort);
 		// Release the reader lock to prevent resource leaks
 		reader.releaseLock();
 	}

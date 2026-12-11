@@ -6420,6 +6420,103 @@ describe("OpenAIOAuthPlugin fetch handler", () => {
 		expect(JSON.parse(secondInit.body as string).model).toBe("gpt-5.4");
 	});
 
+	it("does not fall back from a persistent-effort gpt-6.3-astra request onto gpt-6.2-astra", async () => {
+		const configModule = await import("../lib/config.js");
+		const fetchHelpers = await import("../lib/request/fetch-helpers.js");
+		const rejection = {
+			error: {
+				code: "model_not_supported_with_chatgpt_account",
+				message:
+					"The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.",
+			},
+		};
+
+		vi.mocked(configModule.getFallbackOnUnsupportedCodexModel).mockReturnValueOnce(true);
+		vi.mocked(fetchHelpers.transformRequestForCodex).mockResolvedValueOnce({
+			updatedInit: {
+				method: "POST",
+				body: JSON.stringify({ model: "gpt-6.3-astra", reasoning: { effort: "disabled" } }),
+			},
+			body: { model: "gpt-6.3-astra", reasoning: { effort: "disabled", summary: "auto" } },
+		});
+		vi.mocked(fetchHelpers.handleErrorResponse).mockResolvedValueOnce({
+			response: new Response(JSON.stringify(rejection), { status: 400 }),
+			rateLimit: undefined,
+			errorBody: rejection,
+		});
+		vi.mocked(fetchHelpers.resolveUnsupportedCodexFallbackModel).mockReturnValueOnce("gpt-6.2-astra");
+
+		globalThis.fetch = vi
+			.fn()
+			.mockResolvedValueOnce(new Response("bad", { status: 400 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ content: "ok" }), { status: 200 }));
+
+		const { sdk } = await setupPlugin();
+		const response = await sdk.fetch!("https://api.openai.com/v1/chat", {
+			method: "POST",
+			body: JSON.stringify({ model: "gpt-6.3-astra" }),
+		});
+
+		expect(response.status).toBe(400);
+		expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+		expect(await response.text()).toContain("gpt-6.3-astra");
+	});
+
+	it.each([
+		["disabled", 300_000, 24 * 60 * 60 * 1000],
+		["high", 45_000, 300_000],
+	] as const)(
+		"gives a %s-effort response the matching stream limits",
+		async (effort, expectedStallMs, expectedMaxMs) => {
+			const fetchHelpers = await import("../lib/request/fetch-helpers.js");
+			vi.mocked(fetchHelpers.transformRequestForCodex).mockResolvedValueOnce({
+				updatedInit: {
+					method: "POST",
+					body: JSON.stringify({ model: "gpt-6.3-astra", reasoning: { effort } }),
+				},
+				body: { model: "gpt-6.3-astra", reasoning: { effort, summary: "auto" } },
+			});
+			vi.mocked(fetchHelpers.handleSuccessResponse).mockClear();
+			globalThis.fetch = vi
+				.fn()
+				.mockResolvedValueOnce(new Response(JSON.stringify({ content: "ok" }), { status: 200 }));
+
+			const { sdk } = await setupPlugin();
+			const response = await sdk.fetch!("https://api.openai.com/v1/chat", {
+				method: "POST",
+				body: JSON.stringify({ model: "gpt-6.3-astra" }),
+			});
+
+			expect(response.status).toBe(200);
+			const options = vi.mocked(fetchHelpers.handleSuccessResponse).mock.calls[0]?.[2];
+			expect(options?.streamStallTimeoutMs).toBe(expectedStallMs);
+			expect(options?.maxStreamDurationMs).toBeGreaterThan(expectedMaxMs - 1_000);
+			expect(options?.maxStreamDurationMs).toBeLessThanOrEqual(expectedMaxMs);
+		},
+	);
+
+	it("stops without rotating when the caller cancels during body conversion", async () => {
+		const fetchHelpers = await import("../lib/request/fetch-helpers.js");
+		mockStorage.accounts = [
+			{ refreshToken: "r1", email: "one@example.com", accountId: "acc-1" },
+			{ refreshToken: "r2", email: "two@example.com", accountId: "acc-2" },
+		];
+		const abortError = Object.assign(new Error("user cancelled"), { name: "AbortError" });
+		vi.mocked(fetchHelpers.handleSuccessResponse).mockRejectedValueOnce(abortError);
+		globalThis.fetch = vi
+			.fn()
+			.mockResolvedValue(new Response(JSON.stringify({ content: "ok" }), { status: 200 }));
+
+		const { sdk } = await setupPlugin();
+		await expect(
+			sdk.fetch!("https://api.openai.com/v1/chat", {
+				method: "POST",
+				body: JSON.stringify({ model: "gpt-6.3-astra", reasoning: { effort: "persistent" } }),
+			}),
+		).rejects.toMatchObject({ name: "AbortError" });
+		expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+	});
+
 	it("surfaces fallback routing visibility through json ops tools", async () => {
 		const configModule = await import("../lib/config.js");
 		const fetchHelpers = await import("../lib/request/fetch-helpers.js");

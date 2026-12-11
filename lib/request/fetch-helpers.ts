@@ -38,8 +38,10 @@ import {
 	GPT_61_SOL_MODEL_ID,
 	GPT_62_ASTRA_MODEL_ID,
 	GPT_62_SOL_MODEL_ID,
+	GPT_63_ASTRA_MODEL_ID,
 } from "./helpers/model-map.js";
 import { stripEffortSuffix } from "./helpers/effort-suffix.js";
+import { PERSISTENT_WIRE_EFFORT } from "./helpers/persistent-effort.js";
 import { canonicalizeFallbackModelKey } from "./helpers/fallback-model-key.js";
 import {
 	applyCyberAccessProgram,
@@ -132,9 +134,23 @@ const CHATGPT_CODEX_UNSUPPORTED_MODEL_PATTERN =
 const NORMALIZED_UNSUPPORTED_MODEL_PATTERN =
 	/the model ['"]([^'"]+)['"] is not currently available for this chatgpt account/i;
 export const DEFAULT_UNSUPPORTED_CODEX_FALLBACK_CHAIN: Record<string, string[]> = {
+	// GPT-6.3 Astra is on the OpenAI API but not yet in the ChatGPT-account
+	// Codex catalog, which rejects it with `model_not_in_accessible_catalog`.
+	// It steps down to GPT-6.2 Astra first, then follows that row. Nine
+	// targets, so MAX_QUOTA_FALLBACK_SWITCHES must allow nine hops.
+	[GPT_63_ASTRA_MODEL_ID]: [
+		GPT_62_ASTRA_MODEL_ID,
+		GPT_62_SOL_MODEL_ID,
+		GPT_61_SOL_MODEL_ID,
+		GPT_6_SOL_MODEL_ID,
+		GPT_56_SOL_MODEL_ID,
+		GPT_56_TERRA_MODEL_ID,
+		GPT_55_MODEL_ID,
+		GPT_6_LUNA_MODEL_ID,
+		GPT_56_LUNA_MODEL_ID,
+	],
 	// GPT-6.2 rows follow the same general ladder and end at the terminal Luna
-	// tier. Astra has eight fallback targets, so MAX_QUOTA_FALLBACK_SWITCHES
-	// must allow eight hops for a fully blocked request to reach the terminal.
+	// tier.
 	[GPT_62_ASTRA_MODEL_ID]: [
 		GPT_62_SOL_MODEL_ID,
 		GPT_61_SOL_MODEL_ID,
@@ -303,6 +319,7 @@ const DEFAULT_AUTO_FALLBACK_ENTRY_OPT_OUT_ENV: Record<string, string> = {
 	[GPT_61_SOL_MODEL_ID]: "CODEX_AUTH_DISABLE_GPT6_AUTO_FALLBACK",
 	[GPT_62_ASTRA_MODEL_ID]: "CODEX_AUTH_DISABLE_GPT6_AUTO_FALLBACK",
 	[GPT_62_SOL_MODEL_ID]: "CODEX_AUTH_DISABLE_GPT6_AUTO_FALLBACK",
+	[GPT_63_ASTRA_MODEL_ID]: "CODEX_AUTH_DISABLE_GPT6_AUTO_FALLBACK",
 };
 
 function getDefaultAutoFallbackOptOutEnv(model: string): string | undefined {
@@ -1401,7 +1418,11 @@ export async function handleErrorResponse(
 export async function handleSuccessResponse(
     response: Response,
     isStreaming: boolean,
-    options?: { streamStallTimeoutMs?: number; maxStreamDurationMs?: number },
+    options?: {
+        streamStallTimeoutMs?: number;
+        maxStreamDurationMs?: number;
+        signal?: AbortSignal | null;
+    },
 ): Promise<Response> {
     // Check for deprecation headers (RFC 8594)
     const deprecation = response.headers.get("Deprecation");
@@ -1617,6 +1638,38 @@ function toErrorMessageText(text: string): string {
         return `${normalized.slice(0, MAX_ERROR_MESSAGE_CHARS)}…[truncated]`;
 }
 
+/**
+ * A 400 that names `reasoning.effort` and the persistent effort (either the
+ * `disabled` wire value or the `persistent` setting name). Plain request
+ * errors already go straight back to the caller without rotating accounts;
+ * this only swaps in a message that says what happened.
+ */
+function getPersistentEffortRejection(
+        errorBody: unknown,
+        status: number,
+): { message: string; type?: string; code?: string } | undefined {
+        if (status !== HTTP_STATUS.BAD_REQUEST || !isRecord(errorBody)) return undefined;
+        const error = errorBody.error;
+        if (!isRecord(error) || typeof error.message !== "string") return undefined;
+        const param = typeof error.param === "string" ? error.param : "";
+        const namesEffort =
+                param === "reasoning.effort" || /reasoning\.effort/i.test(error.message);
+        // Only the rejected value counts, not the list of accepted ones: a
+        // future "Supported values are: ..., 'disabled'" must not blame a
+        // persistent request that was never made.
+        const rejectedPart = error.message.split(/\b(?:supported|allowed|valid) values?\b/i)[0] ?? "";
+        const namesPersistent = new RegExp(
+                `['"](?:persistent|${PERSISTENT_WIRE_EFFORT})['"]`,
+                "i",
+        ).test(rejectedPart);
+        if (!namesEffort || !namesPersistent) return undefined;
+        return {
+                message: error.message,
+                type: typeof error.type === "string" ? error.type : undefined,
+                code: typeof error.code === "string" ? error.code : undefined,
+        };
+}
+
 function normalizeErrorPayload(
         errorBody: unknown,
         bodyText: string,
@@ -1638,6 +1691,25 @@ function normalizeErrorPayload(
 		}
 		return payload;
 	}
+
+        const persistentRejection = getPersistentEffortRejection(errorBody, status);
+        if (persistentRejection) {
+                const payload: ErrorPayload = {
+                        error: {
+                                message:
+                                        "The backend rejected the 'persistent' reasoning effort (sent as reasoning.effort " +
+                                        `'${PERSISTENT_WIRE_EFFORT}', the way Codex sends it). This model or account does not offer ` +
+                                        "persistent reasoning yet. Pick another effort; the plugin never swaps it for one silently. " +
+                                        `Upstream said: ${toErrorMessageText(persistentRejection.message)}`,
+                                type: persistentRejection.type ?? "invalid_request_error",
+                                code: persistentRejection.code ?? "invalid_value",
+                        },
+                };
+                if (diagnostics && Object.keys(diagnostics).length > 0) {
+                        payload.error.diagnostics = diagnostics;
+                }
+                return payload;
+        }
 
         if (isUnsupportedCodexModelForChatGpt(status, bodyText)) {
                 const unsupportedModel =

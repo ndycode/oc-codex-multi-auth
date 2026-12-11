@@ -20,7 +20,7 @@ npx -y oc-codex-multi-auth@latest --modern
 ```
 
 `--modern` fits most setups: it registers the plugin and writes the compact
-catalog of 14 base models with 77 `--variant` presets. Use no flag to keep
+catalog of 15 base models with 84 `--variant` presets. Use no flag to keep
 your existing `provider.openai` untouched, `--full` to also get explicit
 selector IDs, `--legacy` for the explicit-only catalog, or `--v2` for the OpenCode V2 adapter.
 See [Getting Started](getting-started.md).
