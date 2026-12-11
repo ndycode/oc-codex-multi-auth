@@ -459,11 +459,17 @@ export async function convertSseToJson(
 	});
 	abortPromise.catch(() => {});
 	const onAbort = (): void => {
+		// Build a fresh error. The caller's reason can be a DOMException
+		// (AbortSignal.timeout gives a TimeoutError), whose name can't be set.
 		const reason: unknown = signal?.reason;
-		const error = reason instanceof Error ? reason : new Error(
-			typeof reason === "string" && reason ? reason : "Aborted",
-		);
-		if (error.name !== "AbortError") error.name = "AbortError";
+		const message =
+			reason instanceof Error && reason.message
+				? reason.message
+				: typeof reason === "string" && reason
+					? reason
+					: "Aborted";
+		const error = new Error(message, { cause: reason });
+		error.name = "AbortError";
 		abortReject?.(error);
 	};
 	if (signal?.aborted) onAbort();

@@ -58,6 +58,21 @@ describe('Response Handler Module', () => {
 			).rejects.toMatchObject({ name: 'AbortError', message: 'user cancelled' });
 		});
 
+		it('turns a timeout signal into an AbortError without touching the reason', async () => {
+			const controller = new AbortController();
+			const reason = new DOMException('signal timed out', 'TimeoutError');
+			const pending = convertSseToJson(new Response(new ReadableStream()), new Headers(), {
+				signal: controller.signal,
+			});
+			controller.abort(reason);
+			await expect(pending).rejects.toMatchObject({
+				name: 'AbortError',
+				message: 'signal timed out',
+				cause: reason,
+			});
+			expect(reason.name).toBe('TimeoutError');
+		});
+
 		it('should throw error if response has no body', async () => {
 			const response = new Response(null);
 			const headers = new Headers();
