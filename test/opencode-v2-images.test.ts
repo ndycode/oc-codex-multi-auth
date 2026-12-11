@@ -45,7 +45,10 @@ function imageHost() {
     };
     for (const fn of providerTransforms) fn(editor);
     providerModels = structuredClone(models);
-    for (const fn of modelTransforms) fn({ list: () => models, update });
+    for (const fn of modelTransforms) fn({ list: () => models, update: (providerID: string, id: string, callback: (draft: typeof image) => void) => {
+      if (!models.some(model => model.id === id)) models.push(Model.Info.default(Provider.ID.make(providerID), Model.ID.make(id)));
+      update(providerID, id, callback);
+    } });
     return snapshot();
   };
   const registration = () => ({ dispose: vi.fn(async () => {}) });
@@ -68,6 +71,9 @@ function imageHost() {
       },
     },
     model: {
+      list: async ({ types = ["chat"] }: { types?: string[] } = {}) => ({
+        data: models.filter(model => types.includes(String(Reflect.get(model, "type") ?? "chat"))),
+      }),
       transform: async (fn: (editor: unknown) => void) => {
         modelTransforms.push(fn);
         render();
@@ -76,7 +82,7 @@ function imageHost() {
     },
     aisdk: { hook: vi.fn(async (name, callback) => { hooks.set(name, callback); return registration(); }) },
     rpc: { register: vi.fn(async () => registration()) },
-    tool: { transform: vi.fn(async () => registration()) },
+    tool: { transform: vi.fn(async () => registration()), hook: vi.fn(async (name, callback) => { hooks.set(name, callback); return registration(); }) },
     event: { subscribe: vi.fn(async function* ({ signal }: { signal: AbortSignal }) {
       while (!signal.aborted) {
         if (!events.length) await new Promise<void>(resolve => { wake = resolve; signal.addEventListener("abort", resolve, { once: true }); });
@@ -106,6 +112,24 @@ async function start(h: ReturnType<typeof imageHost>) {
 }
 
 describe("V2 native image routing", () => {
+  it("publishes the missing subscription model and defaults native image edits to it", async () => {
+    const h = imageHost();
+    h.sourceModels.pop();
+    const { models } = await start(h);
+    expect(models.find(model => model.id === "gpt-image-2")).toMatchObject({
+      enabled: true,
+      type: "image",
+      capabilities: { input: ["text", "image"], output: ["image"] },
+      settings: { baseURL: "https://chatgpt.com/backend-api/codex" },
+    });
+    const input = { prompt: "FAKE_PROMPT", images: ["reference.png"], path: "result.png" };
+    const event = { tool: "generate_image", input };
+    await h.hooks.get("execute.before")!(event);
+    expect(event.input).toEqual({ ...input, model: "openai/gpt-image-2" });
+    const explicit = { tool: "generate_image", input: { ...input, model: "other/image" } };
+    await h.hooks.get("execute.before")!(explicit);
+    expect(explicit.input.model).toBe("other/image");
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.loadAccounts.mockResolvedValue({ activeIndex: 0, accounts: [{ refreshToken: "FAKE_REFRESH", accessToken: "FAKE_ACCESS" }] });
@@ -171,6 +195,10 @@ describe("V2 native image routing", () => {
     expect(provider).toEqual(h.sourceProvider);
     await h.hooks.get("sdk")?.({ model: models[0], options: {} });
     expect(loader).not.toHaveBeenCalled();
+    const input = { prompt: "FAKE_PROMPT" };
+    const event = { tool: "generate_image", input };
+    await h.hooks.get("execute.before")!(event);
+    expect(event.input).toBe(input);
   });
 
   it("keeps an unknown OAuth-owned endpoint, headers and model policy", async () => {
@@ -188,6 +216,48 @@ describe("V2 native image routing", () => {
     expect(models[0]!.package).toMatch(/^aisdk:/);
     expect(models[1]!.enabled).toBe(false);
     expect(h.connection.resolve).not.toHaveBeenCalled();
+    const input = { prompt: "FAKE_PROMPT" };
+    const event = { tool: "generate_image", input };
+    await h.hooks.get("execute.before")!(event);
+    expect(event.input).toBe(input);
+  });
+
+  it("honors connection switches before the credential event arrives", async () => {
+    const h = imageHost();
+    await start(h);
+    const input = { prompt: "FAKE_PROMPT" };
+    h.connection.resolve.mockResolvedValue({ type: "key", key: "FAKE_KEY" });
+    const native = { tool: "generate_image", input };
+    await h.hooks.get("execute.before")!(native);
+    expect(native.input).toBe(input);
+    await h.emit();
+    h.connection.resolve.mockResolvedValue(fakeOAuth());
+    const subscription = { tool: "generate_image", input };
+    await h.hooks.get("execute.before")!(subscription);
+    expect(subscription.input).toEqual({ ...input, model: "openai/gpt-image-2" });
+  });
+
+  it("refuses an implicit subscription request when the model uses a custom driver", async () => {
+    const h = imageHost();
+    h.sourceModels[1]!.package = "FAKE_CUSTOM_IMAGES";
+    await start(h);
+    await expect(h.hooks.get("execute.before")!({ tool: "generate_image", input: { prompt: "FAKE_PROMPT" } }))
+      .rejects.toThrow("is not available through the selected Codex subscription");
+  });
+
+  it("refreshes the catalog for explicit image requests before returning the original input", async () => {
+    const h = imageHost();
+    h.sourceModels.pop();
+    await start(h);
+    const input = { prompt: "FAKE_PROMPT", model: "openai/gpt-image-2" };
+    const event = { tool: "generate_image", input };
+    h.connection.resolve.mockResolvedValue({ type: "key", key: "FAKE_KEY" });
+    await h.hooks.get("execute.before")!(event);
+    expect(h.snapshot().models.some(model => model.id === "gpt-image-2")).toBe(false);
+    h.connection.resolve.mockResolvedValue(fakeOAuth());
+    await h.hooks.get("execute.before")!(event);
+    expect(h.snapshot().models.some(model => model.id === "gpt-image-2")).toBe(true);
+    expect(event.input).toBe(input);
   });
 
   it("does not fall back to an API environment credential when the selected connection is unresolved", async () => {
