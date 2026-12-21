@@ -41,6 +41,7 @@ export async function runRotationPolicy(
 			// Deliberately no NODE_OPTIONS, loader/preload arguments, HOME or tokens.
 			env: nodeHost ? {} : { PATH: process.env.PATH ?? "/usr/bin:/bin" },
 			stdio: ["pipe", "pipe", "pipe", "pipe"],
+			windowsHide: true,
 			detached: process.platform !== "win32",
 		});
 		let error: RotationRunResult["error"] = null;
