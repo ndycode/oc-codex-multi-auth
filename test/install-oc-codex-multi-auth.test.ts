@@ -69,6 +69,34 @@ describe("install-oc-codex-multi-auth script", () => {
 		expect(await readdir(configDir)).not.toContain("cli.json");
 	});
 
+	it.each([
+		["an absolute XDG_CONFIG_HOME", true],
+		["a relative XDG_CONFIG_HOME", false],
+	])("writes where OpenCode reads with %s", async (_label, absolute) => {
+		tempHome = await createTempHome();
+		const xdgConfigHome = absolute ? join(tempHome, "xdg") : "xdg";
+		const homeConfigDir = join(tempHome, ".config", "opencode");
+		const expected = absolute ? join(tempHome, "xdg", "opencode") : homeConfigDir;
+		const oldConfig = JSON.stringify({ model: "openai/kept" });
+		await mkdir(homeConfigDir, { recursive: true });
+		await writeFile(join(homeConfigDir, "opencode.json"), oldConfig);
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		const { runInstaller } = await import("../scripts/install-oc-codex-multi-auth-core.js");
+
+		await runInstaller(["--plugin-only", "--no-cache-clear"], {
+			env: { HOME: tempHome, USERPROFILE: tempHome, XDG_CONFIG_HOME: xdgConfigHome },
+		});
+
+		for (const file of ["opencode.json", "tui.json"]) {
+			const written = JSON.parse(await readFile(join(expected, file), "utf8"));
+			expect(written.plugin).toContain("oc-codex-multi-auth");
+		}
+		if (absolute) {
+			expect(await readdir(homeConfigDir)).toEqual(["opencode.json"]);
+			expect(await readFile(join(homeConfigDir, "opencode.json"), "utf8")).toBe(oldConfig);
+		}
+	});
+
 	it("refuses to remove an existing V1 registration during V2 install", async () => {
 		tempHome = await createTempHome();
 		vi.stubEnv("HOME", tempHome);
