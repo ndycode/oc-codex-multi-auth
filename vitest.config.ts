@@ -31,6 +31,8 @@ export default defineConfig({
       HOME: isolatedHome,
       USERPROFILE: isolatedHome,
       OC_CODEX_TEST_HOME: isolatedHome,
+      // The installer follows XDG_CONFIG_HOME, which HOME does not redirect.
+      XDG_CONFIG_HOME: '',
       // The OS credential store is the one place the HOME redirect cannot
       // reach. An inherited opt-in would route fixture writes into the
       // developer's real keychain; tests that need the backend opt in per test.
