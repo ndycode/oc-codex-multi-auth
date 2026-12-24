@@ -80,6 +80,11 @@ describe("install-oc-codex-multi-auth script", () => {
 		const oldConfig = JSON.stringify({ model: "openai/kept" });
 		await mkdir(homeConfigDir, { recursive: true });
 		await writeFile(join(homeConfigDir, "opencode.json"), oldConfig);
+		const existing = { "opencode.json": { model: "openai/current" }, "tui.json": { theme: "kept" } };
+		await mkdir(expected, { recursive: true });
+		for (const [file, settings] of Object.entries(existing)) {
+			await writeFile(join(expected, file), JSON.stringify(settings));
+		}
 		vi.spyOn(console, "log").mockImplementation(() => {});
 		const { runInstaller } = await import("../scripts/install-oc-codex-multi-auth-core.js");
 
@@ -87,9 +92,14 @@ describe("install-oc-codex-multi-auth script", () => {
 			env: { HOME: tempHome, USERPROFILE: tempHome, XDG_CONFIG_HOME: xdgConfigHome },
 		});
 
-		for (const file of ["opencode.json", "tui.json"]) {
-			const written = JSON.parse(await readFile(join(expected, file), "utf8"));
-			expect(written.plugin).toContain("oc-codex-multi-auth");
+		const written = await readdir(expected);
+		for (const [file, settings] of Object.entries(existing)) {
+			const config = JSON.parse(await readFile(join(expected, file), "utf8"));
+			expect(config).toMatchObject(settings);
+			expect(config.plugin).toContain("oc-codex-multi-auth");
+			const backups = written.filter((name) => name.startsWith(`${file}.bak-`));
+			expect(backups).toHaveLength(1);
+			expect(await readFile(join(expected, backups[0]), "utf8")).toBe(JSON.stringify(settings));
 		}
 		if (absolute) {
 			expect(await readdir(homeConfigDir)).toEqual(["opencode.json"]);
