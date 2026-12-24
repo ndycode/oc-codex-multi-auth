@@ -93,7 +93,7 @@ itself provides.
 
 ## Uninstall / disable
 
-There is no `uninstall` command — removal is manual:
+There is no `uninstall` command — removal is manual. With an absolute `XDG_CONFIG_HOME`, look in `$XDG_CONFIG_HOME/opencode` instead of `~/.config/opencode`:
 
 1. Delete the `oc-codex-multi-auth` plugin entry the installer added to
    `~/.config/opencode/opencode.json` (the `plugin` list, or `plugins` for V2)

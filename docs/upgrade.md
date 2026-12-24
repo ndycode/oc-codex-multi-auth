@@ -55,7 +55,7 @@ Inside OpenCode, use `codex-export` and `codex-import` for a guided transfer.
 
 ## Disable or uninstall
 
-There is no automatic uninstall command. To disable the plugin:
+There is no automatic uninstall command. To disable the plugin (with an absolute `XDG_CONFIG_HOME`, the files are in `$XDG_CONFIG_HOME/opencode`):
 
 1. Quit OpenCode.
 2. Remove the `oc-codex-multi-auth` entry from `~/.config/opencode/opencode.json` or `opencode.jsonc`.
