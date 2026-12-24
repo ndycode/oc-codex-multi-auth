@@ -93,13 +93,14 @@ itself provides.
 
 ## Uninstall / disable
 
-There is no `uninstall` command — removal is manual. With an absolute `XDG_CONFIG_HOME`, look in `$XDG_CONFIG_HOME/opencode` instead of `~/.config/opencode`:
+There is no `uninstall` command — removal is manual:
 
-1. Delete the `oc-codex-multi-auth` plugin entry the installer added to
-   `~/.config/opencode/opencode.json` (the `plugin` list, or `plugins` for V2)
-   and to `~/.config/opencode/tui.json`.
+1. In `~/.config/opencode`, or `$XDG_CONFIG_HOME/opencode` when that variable is
+   an absolute path, delete the `oc-codex-multi-auth` plugin entry from
+   `opencode.json` or `opencode.jsonc` (the `plugin` list, or `plugins` for V2)
+   and from `tui.json`.
 2. Optionally remove the model entries the catalog modes wrote to
-   `provider.openai.models` in the same file.
+   `provider.openai.models` in the same OpenCode config file.
 3. Runtime state stays under `~/.opencode` (account pools, config, caches,
    logs). Leave it for a later reinstall, or delete it following
    [privacy.md](privacy.md#deleting-your-data).
