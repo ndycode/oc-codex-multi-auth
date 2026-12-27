@@ -165,7 +165,7 @@ function printHelp(write = console.log) {
 		`Updater usage:   ${PACKAGE_NAME} update [--dry-run]\n\n` +
 		"Default behavior:\n" +
 		"  - Registers plugin entries without changing provider.openai\n" +
-		"  - Enables the prompt status bar TUI plugin at ~/.config/opencode/tui.json\n" +
+		"  - Enables the prompt status bar TUI plugin in tui.json, in $XDG_CONFIG_HOME/opencode or ~/.config/opencode\n" +
 		"  - Installs model catalogs only with --modern, --full, or --legacy\n" +
 		"  - Ensures plugin is unpinned (latest)\n" +
 		"  - Clears OpenCode plugin cache\n\n" +
@@ -251,8 +251,14 @@ function resolveHomeDirectory(env = process.env) {
 }
 
 /** Resolve both JSON and JSONC config locations before changing V2 registration. */
-function buildPaths(homeDir) {
-	const configDir = join(homeDir, ".config", "opencode");
+function buildPaths(homeDir, env = process.env) {
+	// OpenCode reads XDG_CONFIG_HOME first and treats empty as unset. A relative
+	// value depends on OpenCode's working directory, so it is ignored here.
+	const xdgConfigHome = env.XDG_CONFIG_HOME;
+	const configDir = join(
+		xdgConfigHome && isAbsolute(xdgConfigHome) ? xdgConfigHome : join(homeDir, ".config"),
+		"opencode",
+	);
 	const cacheDir = join(homeDir, ".cache", "opencode");
 	return {
 		configDir,
@@ -3439,7 +3445,7 @@ export async function runInstaller(argv = process.argv.slice(2), options = {}) {
 		throw new Error(`Unknown command: ${split.command}`);
 	}
 	const { env = process.env } = options;
-	const paths = buildPaths(resolveHomeDirectory(env));
+	const paths = buildPaths(resolveHomeDirectory(env), env);
 	if (split.kind === "update") {
 		let parsedUpdate;
 		try {

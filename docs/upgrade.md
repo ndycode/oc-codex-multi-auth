@@ -16,6 +16,8 @@ To refresh plugin registration as well, run the installer again:
 npx -y oc-codex-multi-auth@latest
 ```
 
+If an earlier version installed the plugin while `XDG_CONFIG_HOME` was set to an absolute path, run the installer again: `update` does not register the plugin in `$XDG_CONFIG_HOME/opencode`. Settings kept only in `~/.config/opencode` are not copied over, so copy them by hand. For a model catalog, use the same catalog flag as before.
+
 The installer is idempotent. It preserves existing account credentials, plugin settings, quota caches, and other runtime state under `~/.opencode`.
 
 ## Verify after updating
@@ -58,8 +60,8 @@ Inside OpenCode, use `codex-export` and `codex-import` for a guided transfer.
 There is no automatic uninstall command. To disable the plugin:
 
 1. Quit OpenCode.
-2. Remove the `oc-codex-multi-auth` entry from `~/.config/opencode/opencode.json` or `opencode.jsonc`.
-3. Remove the TUI entry from `~/.config/opencode/tui.json` when present.
+2. Open `~/.config/opencode`, or `$XDG_CONFIG_HOME/opencode` when that variable is an absolute path.
+3. Remove the `oc-codex-multi-auth` entry from `opencode.json` or `opencode.jsonc`, and from `tui.json` when present.
 4. Restart OpenCode.
 
 Account credentials and plugin state remain local under `~/.opencode`. Delete that state manually only when you no longer need it; see [privacy.md](privacy.md#deleting-your-data).

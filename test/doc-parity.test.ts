@@ -833,4 +833,33 @@ describe("runtime documentation parity", () => {
 
 		expect(hits).toEqual([]);
 	});
+
+	it("keeps documented XDG_CONFIG_HOME installer paths aligned with buildPaths", async () => {
+		const { __test } = await import("../scripts/install-oc-codex-multi-auth-core.js");
+		const homeDir = path.resolve(testDir, "fake-home");
+		const absoluteXdg = path.resolve(testDir, "custom-xdg");
+		const defaultConfigDir = path.join(homeDir, ".config", "opencode");
+
+		expect(__test.buildPaths(homeDir, { XDG_CONFIG_HOME: absoluteXdg }).configDir).toBe(
+			path.join(absoluteXdg, "opencode"),
+		);
+		for (const env of [{}, { XDG_CONFIG_HOME: "" }, { XDG_CONFIG_HOME: "relative/xdg" }]) {
+			expect(__test.buildPaths(homeDir, env).configDir).toBe(defaultConfigDir);
+		}
+
+		const docsExpectations: Array<[string, string[]]> = [
+			["README.md", ["`XDG_CONFIG_HOME`", "`$XDG_CONFIG_HOME/opencode`", "`~/.config/opencode`"]],
+			["docs/configuration.md", ["`XDG_CONFIG_HOME`", "`$XDG_CONFIG_HOME/opencode`", "`~/.config/opencode`"]],
+			["docs/getting-started.md", ["`$XDG_CONFIG_HOME/opencode`", "`~/.config/opencode`"]],
+			["docs/upgrade.md", ["`XDG_CONFIG_HOME`", "`$XDG_CONFIG_HOME/opencode`", "`~/.config/opencode`"]],
+			["scripts/install-oc-codex-multi-auth-core.js", ["$XDG_CONFIG_HOME/opencode", "~/.config/opencode"]],
+		];
+
+		for (const [relativePath, fragments] of docsExpectations) {
+			const fileContents = readRepoFile(relativePath);
+			for (const fragment of fragments) {
+				expect(fileContents, `${relativePath} missing ${fragment}`).toContain(fragment);
+			}
+		}
+	});
 });

@@ -829,6 +829,8 @@ Use `opencode debug config` to confirm merged model entries.
 
 ## File locations
 
+With an absolute `XDG_CONFIG_HOME`, OpenCode's config directory is `$XDG_CONFIG_HOME/opencode` instead of `~/.config/opencode`, and the installer writes there.
+
 | Path | Purpose |
 | --- | --- |
 | `~/.config/opencode/opencode.json` | OpenCode provider/plugin config |
