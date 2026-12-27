@@ -49,7 +49,11 @@ it("drains a split success frame before tearing down a live Windows root", async
 	const channel = child.stdio[3];
 	// When: the complete result arrives in separate chunks without root exit.
 	channel?.emit("data", Buffer.from('{"accountId":"'));
-	expect(mocks.spawn).toHaveBeenCalledTimes(1);
+	expect(mocks.spawn).toHaveBeenCalledExactlyOnceWith(
+		expect.any(String),
+		expect.any(Array),
+		expect.objectContaining({ windowsHide: true }),
+	);
 	channel?.emit("data", Buffer.from('chosen"}\n'));
 	await vi.advanceTimersByTimeAsync(500);
 	// Then: the complete result survives teardown without waiting for pipes.
