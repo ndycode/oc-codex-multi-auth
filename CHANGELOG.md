@@ -5,6 +5,11 @@ Dates use ISO format (`YYYY-MM-DD`).
 
 This repository's current stable release line is `6.x`. Full release notes live in [`docs/releases/`](docs/releases/). Conventions: entry headings are `## [x.y.z] - YYYY-MM-DD`; section headings come from `Added`, `Changed`, `Fixed`, `Removed`, `Security`, `Internal`, and `Notes`; issue and pull-request references link as `[#N](https://github.com/ndycode/oc-codex-multi-auth/pull/N)`.
 
+## [6.35.1] - 2026-12-27
+
+The installer now respects an absolute `XDG_CONFIG_HOME` when writing OpenCode config files, and the custom rotation worker runs hidden on Windows without flashing a console window.
+[Full notes](docs/releases/v6.35.1.md).
+
 ## [6.35.0] - 2026-12-12
 
 GPT-6.3 Astra and the `persistent` reasoning effort are available, OpenCode V2 gets `/codex-switch`, and Codex OAuth connections default image generation to the subscription. The templates now cover 15 base models and 84 variants.
